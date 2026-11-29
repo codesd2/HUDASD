@@ -1,0 +1,6 @@
+{
+  "name": "Kora & Zari",
+  "description": "Handloom sarees, printable men's apparel, bespoke men's and women's embroidery, and heirloom jewellery with UPI/COD checkout, city delivery rates, and real-time order tracking.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
