@@ -1,6 +1,7 @@
 import { ArrowLeft, Check, Copy, MapPin, Plus, QrCode, ShieldCheck } from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { api, formatINR } from '../lib/api';
+import { getImageFocalStyle } from '../lib/imageFocal';
 import { CartItem, CityRate, OrderRecord, PaymentMethod, SavedAddress, UserProfile } from '../types';
 import { AddressFormWithGPS } from './AddressFormWithGPS';
 
@@ -101,7 +102,7 @@ export function CheckoutView({
     api
       .generateUpiQr(
         dueNow,
-        paymentMethod === 'upi_full' ? 'Kora & Zari Full Payment' : 'Kora & Zari 25% Advance'
+        paymentMethod === 'upi_full' ? 'Vastrotam Full Payment' : 'Vastrotam 25% Advance'
       )
       .then((res) => {
         if (!cancelled) setQrData(res);
@@ -407,7 +408,7 @@ export function CheckoutView({
 
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-mono bg-white px-2.5 py-1.5 rounded-lg border border-[#D2E4E8] text-[#0F292E]">
-                    {qrData?.merchantVpa || 'korazari@upi'}
+                    {qrData?.merchantVpa || 'vastrotam@upi'}
                   </span>
                   <button
                     type="button"
@@ -474,16 +475,19 @@ export function CheckoutView({
               const unitPrice = item.product.price + (item.customization?.surcharge || 0);
               return (
                 <div key={item.cartItemId} className="py-3 flex gap-3">
-                  <img
-                    src={item.product.image_url}
-                    alt={item.product.name}
-                    referrerPolicy="no-referrer"
-                    className="w-14 h-14 rounded-lg object-cover border border-[#D2E4E8] shrink-0"
-                  />
+                  <div className="w-14 h-14 rounded-lg overflow-hidden border border-[#D2E4E8] shrink-0">
+                    <img
+                      src={item.product.image_url}
+                      alt={item.product.name}
+                      referrerPolicy="no-referrer"
+                      style={getImageFocalStyle(item.product.image_focal_point)}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-semibold text-[#0F292E] truncate">{item.product.name}</p>
                     <p className="text-xs text-[#466369]">
-                      Qty {item.quantity} · {item.size} · {item.color}
+                      {[`Qty ${item.quantity}`, item.size, item.color].filter(Boolean).join(' · ')}
                     </p>
                     {item.customization && (
                       <p className="text-[11px] text-[#006D77] truncate">

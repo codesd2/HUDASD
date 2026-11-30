@@ -138,6 +138,23 @@ db.exec(`
   );
 `);
 
+const SUPPORTED_PLACEMENTS = [
+  'Full Front (12" x 14")',
+  'Medium Front (8" x 8")',
+  'Center Chest (5" x 5")',
+  'Right Chest (5" x 5")',
+  'Left Chest (5" x 5")',
+  'Across Chest (4" x 12")',
+  'Right Vertical (5" x 14")',
+  'Left Vertical (5" x 14")',
+  'Front Bottom Right (5" x 6")',
+  'Front Bottom Left (5" x 6")',
+  'Full Back (12" x 14")',
+  'Medium Back (8" x 8")',
+  'Locker Patch Area (4" x 4")',
+  'Across Shoulders (4" x 14")',
+];
+
 const DEFAULT_CUSTOMIZATION_CONFIG = {
   techniques: [
     { id: 'tech-dtg', name: 'DTG', surcharge: 250, description: 'Direct-to-garment high-resolution print', active: true },
@@ -146,7 +163,7 @@ const DEFAULT_CUSTOMIZATION_CONFIG = {
     { id: 'tech-glitter', name: 'Glitter Print', surcharge: 390, description: 'Sparkle-flake heat-cured print', active: true },
     { id: 'tech-metallic', name: 'Metallic Print', surcharge: 420, description: 'Mirror-sheen metallic foil finish', active: true },
   ],
-  placements: ['Left Chest', 'Center Chest', 'Full Back', 'Sleeve', 'Collar & Placket'],
+  placements: SUPPORTED_PLACEMENTS,
   colors: [
     { name: 'Black', hex: '#1C1C1E' },
     { name: 'Cream', hex: '#F3ECE1' },
@@ -168,6 +185,51 @@ const DEFAULT_CUSTOMIZATION_CONFIG = {
     'Slub Cotton-Silk Blend',
     'Handspun Chanderi Silk',
   ],
+  categories: [
+    {
+      slug: 'sarees',
+      label: 'Sarees',
+      image_url: '/src/assets/images/product_banarasi_saree_1795444899339.jpg',
+    },
+    {
+      slug: 'customization',
+      label: 'Customization',
+      image_url: '/src/assets/images/product_mens_printable_1795444900163.jpg',
+    },
+    {
+      slug: 'jewellery',
+      label: 'Jewellery',
+      image_url: '/src/assets/images/product_heirloom_jewellery_1795444899445.jpg',
+    },
+  ],
+  subcategories: [
+    'Banarasi Silk',
+    'Chanderi & Organza',
+    'Custom Tees',
+    'Custom Shirts',
+    'Custom Polos',
+    'Custom Kurtas',
+    'Custom Ethnic',
+    'Custom Outerwear',
+    'Kundan & Bridal',
+    'Temple Jewellery',
+    'Meenakari',
+  ],
+  sizes: [
+    'Standard (5.5m + Blouse)',
+    'XS',
+    'S',
+    'M',
+    'L',
+    'XL',
+    'XXL',
+    '3XL',
+    'Free Size',
+    '2.4',
+    '2.6',
+    '2.8',
+    'Adjustable',
+  ],
 };
 
 function getCustomizationConfig() {
@@ -180,14 +242,116 @@ function getCustomizationConfig() {
     );
     return DEFAULT_CUSTOMIZATION_CONFIG;
   }
-  return JSON.parse(row.value_json) as typeof DEFAULT_CUSTOMIZATION_CONFIG;
+  const parsed = JSON.parse(row.value_json) as Partial<typeof DEFAULT_CUSTOMIZATION_CONFIG>;
+  let changed = false;
+
+  const placements =
+    Array.isArray(parsed.placements) &&
+    parsed.placements.length <= 5 &&
+    parsed.placements.includes('Collar & Placket')
+      ? ((changed = true), SUPPORTED_PLACEMENTS)
+      : Array.isArray(parsed.placements)
+        ? parsed.placements
+        : DEFAULT_CUSTOMIZATION_CONFIG.placements;
+
+  const categories =
+    Array.isArray(parsed.categories) && parsed.categories.length > 0
+      ? parsed.categories
+      : ((changed = true), DEFAULT_CUSTOMIZATION_CONFIG.categories);
+
+  const subcategories =
+    Array.isArray(parsed.subcategories) && parsed.subcategories.length > 0
+      ? parsed.subcategories
+      : ((changed = true), DEFAULT_CUSTOMIZATION_CONFIG.subcategories);
+
+  const sizes =
+    Array.isArray(parsed.sizes) && parsed.sizes.length > 0
+      ? parsed.sizes
+      : ((changed = true), DEFAULT_CUSTOMIZATION_CONFIG.sizes);
+
+  const merged = {
+    ...DEFAULT_CUSTOMIZATION_CONFIG,
+    ...parsed,
+    placements,
+    categories,
+    subcategories,
+    sizes,
+  };
+
+  if (changed) {
+    db.prepare("UPDATE customization_config SET value_json = ? WHERE key = 'global'").run(
+      JSON.stringify(merged)
+    );
+  }
+  return merged;
+}
+
+const DEFAULT_CATEGORY_TABS = [
+  {
+    id: 'all',
+    label: 'All Collections',
+    image_url: '/src/assets/images/hero_kora_zari_1795444899389.jpg',
+  },
+  {
+    id: 'sarees',
+    label: 'Sarees',
+    image_url: '/src/assets/images/product_banarasi_saree_1795444899339.jpg',
+  },
+  {
+    id: 'customization',
+    label: 'Customization',
+    image_url: '/src/assets/images/product_mens_printable_1795444900163.jpg',
+  },
+  {
+    id: 'jewellery',
+    label: 'Jewellery',
+    image_url: '/src/assets/images/product_heirloom_jewellery_1795444899445.jpg',
+  },
+];
+
+function isValidImageUrl(val: unknown): val is string {
+  return (
+    typeof val === 'string' &&
+    val.trim().length > 0 &&
+    val.length <= 3_000_000 &&
+    (val.trim().startsWith('/') ||
+      val.trim().startsWith('https://') ||
+      val.trim().startsWith('http://') ||
+      val.trim().startsWith('data:image/'))
+  );
 }
 
 const DEFAULT_FRONTPAGE_CONFIG = {
   sectionTitle: 'Featured Collections',
   sectionSubtitle: 'Browse our curated sarees, customizable apparel, and heirloom jewellery.',
   allTabMode: 'featured_first' as 'featured_first' | 'featured_only',
+  categoryTabs: DEFAULT_CATEGORY_TABS,
 };
+
+function sanitizeCategoryTabs(rawTabs: unknown) {
+  const incoming = Array.isArray(rawTabs) ? rawTabs : [];
+  const customCfg = getCustomizationConfig();
+  const baseTabs = [
+    DEFAULT_CATEGORY_TABS[0],
+    ...customCfg.categories.map((cat) => ({
+      id: cat.slug,
+      label: cat.label,
+      image_url: isValidImageUrl(cat.image_url)
+        ? cat.image_url
+        : DEFAULT_CATEGORY_TABS.find((d) => d.id === cat.slug)?.image_url ||
+          '/src/assets/images/hero_kora_zari_1795444899389.jpg',
+    })),
+  ];
+
+  return baseTabs.map((def) => {
+    const match = incoming.find((t: { id?: string } | null) => t && t.id === def.id);
+    return {
+      id: def.id,
+      label: typeof match?.label === 'string' && match.label.trim() ? match.label.trim().slice(0, 32) : def.label,
+      image_url: isValidImageUrl(match?.image_url) ? match.image_url.trim() : def.image_url,
+    };
+  });
+}
 
 function getFrontpageConfig() {
   const row = db.prepare("SELECT value_json FROM customization_config WHERE key = 'frontpage'").get() as
@@ -199,7 +363,12 @@ function getFrontpageConfig() {
     );
     return DEFAULT_FRONTPAGE_CONFIG;
   }
-  return { ...DEFAULT_FRONTPAGE_CONFIG, ...JSON.parse(row.value_json) } as typeof DEFAULT_FRONTPAGE_CONFIG;
+  const parsed = JSON.parse(row.value_json);
+  return {
+    ...DEFAULT_FRONTPAGE_CONFIG,
+    ...parsed,
+    categoryTabs: sanitizeCategoryTabs(parsed.categoryTabs),
+  } as typeof DEFAULT_FRONTPAGE_CONFIG;
 }
 
 // Security helpers
@@ -758,7 +927,7 @@ function seedInitialData() {
       'mail-seed-1',
       'KZ-1042',
       'rohan.malhotra@example.com',
-      'Kora & Zari — Order KZ-1042 is Out for Delivery',
+      'Vastrotam — Order KZ-1042 is Out for Delivery',
       'Hi Rohan Malhotra, your bespoke order KZ-1042 is now Out for Delivery in Delhi. Remaining COD balance: ₹6,487.',
       'Out for Delivery',
       'logged_preview',
@@ -797,6 +966,24 @@ if (!existingProductCols.includes('promo_badge')) {
 if (!existingProductCols.includes('promo_tone')) {
   db.exec("ALTER TABLE products ADD COLUMN promo_tone TEXT NOT NULL DEFAULT 'coral'");
 }
+if (!existingProductCols.includes('categories_json')) {
+  db.exec("ALTER TABLE products ADD COLUMN categories_json TEXT NOT NULL DEFAULT '[]'");
+}
+if (!existingProductCols.includes('placement_coords_json')) {
+  db.exec("ALTER TABLE products ADD COLUMN placement_coords_json TEXT NOT NULL DEFAULT '{}'");
+}
+if (!existingProductCols.includes('images_json')) {
+  db.exec("ALTER TABLE products ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'");
+}
+if (!existingProductCols.includes('show_color')) {
+  db.exec('ALTER TABLE products ADD COLUMN show_color INTEGER NOT NULL DEFAULT 1');
+}
+if (!existingProductCols.includes('show_size')) {
+  db.exec('ALTER TABLE products ADD COLUMN show_size INTEGER NOT NULL DEFAULT 1');
+}
+if (!existingProductCols.includes('image_focal_points_json')) {
+  db.exec("ALTER TABLE products ADD COLUMN image_focal_points_json TEXT NOT NULL DEFAULT '[]'");
+}
 
 // Seed default frontpage featured selection & promo bubbles once if none are featured yet
 const featuredCount = (db.prepare('SELECT COUNT(*) as cnt FROM products WHERE is_featured = 1').get() as { cnt: number }).cnt;
@@ -833,9 +1020,9 @@ async function sendOrderStatusEmail(params: {
   note?: string;
 }) {
   const { orderId, recipientEmail, customerName, status, city, totalAmount, codBalance, note } = params;
-  const subject = `Kora & Zari — Order ${orderId} Update: ${status}`;
+  const subject = `Vastrotam — Order ${orderId} Update: ${status}`;
   const codClause = codBalance > 0 ? ` Cash on Delivery balance due at doorstep: ₹${codBalance.toLocaleString('en-IN')}.` : ' Payment settled in full via UPI.';
-  const bodyText = `Hello ${customerName},\n\nYour Kora & Zari order ${orderId} for delivery to ${city} has updated to: ${status}.${note ? `\nNote: ${note}` : ''}\n\nOrder Total: ₹${totalAmount.toLocaleString('en-IN')}.${codClause}\n\nTrack your order in real time inside the Kora & Zari storefront.\n\nWarm regards,\nKora & Zari Atelier`;
+  const bodyText = `Hello ${customerName},\n\nYour Vastrotam order ${orderId} for delivery to ${city} has updated to: ${status}.${note ? `\nNote: ${note}` : ''}\n\nOrder Total: ₹${totalAmount.toLocaleString('en-IN')}.${codClause}\n\nTrack your order in real time inside the Vastrotam storefront.\n\nWarm regards,\nVastrotam Atelier`;
   const bodyPreview = `Hi ${customerName}, order ${orderId} (${city}) is now "${status}".${codClause}`;
 
   let deliveryState: 'sent_smtp' | 'logged_preview' = 'logged_preview';
@@ -886,7 +1073,7 @@ async function sendOrderStatusEmail(params: {
 
 // Express App & HTTP + WebSocket Server
 const app = express();
-app.use(express.json({ limit: '4mb' }));
+app.use(express.json({ limit: '8mb' }));
 
 const httpServer = http.createServer(app);
 const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
@@ -945,22 +1132,77 @@ function broadcastOrderEvent(eventType: 'order:created' | 'order:updated', order
 }
 
 function formatProductRow(row: Record<string, unknown>) {
+  const primaryCat = String(row.category);
+  let parsedCats: string[] = [];
+  try {
+    const rawCats = JSON.parse(String(row.categories_json || '[]'));
+    if (Array.isArray(rawCats) && rawCats.length > 0) {
+      parsedCats = rawCats.map((c) => String(c).trim()).filter(Boolean);
+    }
+  } catch {
+    parsedCats = [];
+  }
+  if (parsedCats.length === 0 && primaryCat) {
+    parsedCats = [primaryCat];
+  }
+
+  let parsedPlacementCoords: Record<string, { xPct: number; yPct: number; wPct?: number; hPct?: number }> = {};
+  try {
+    const rawCoords = JSON.parse(String(row.placement_coords_json || '{}'));
+    if (rawCoords && typeof rawCoords === 'object' && !Array.isArray(rawCoords)) {
+      parsedPlacementCoords = rawCoords;
+    }
+  } catch {
+    parsedPlacementCoords = {};
+  }
+
+  let parsedImages: string[] = [];
+  try {
+    const rawImgs = JSON.parse(String(row.images_json || '[]'));
+    if (Array.isArray(rawImgs)) {
+      parsedImages = rawImgs.filter((u): u is string => isValidImageUrl(u)).map((u) => u.trim());
+    }
+  } catch {
+    parsedImages = [];
+  }
+  const primaryImage = parsedImages[0] || String(row.image_url);
+  if (parsedImages.length === 0 && primaryImage) {
+    parsedImages = [primaryImage];
+  }
+
+  let rawFocalList: unknown[] = [];
+  try {
+    const parsed = JSON.parse(String(row.image_focal_points_json || '[]'));
+    if (Array.isArray(parsed)) rawFocalList = parsed;
+  } catch {
+    rawFocalList = [];
+  }
+  const parsedFocalPoints = parsedImages.map((_, idx) => sanitizeFocalPoint(rawFocalList[idx]));
+  const primaryFocalPoint = parsedFocalPoints[0] || { x: 50, y: 50, zoom: 1 };
+
   return {
     id: String(row.id),
     name: String(row.name),
     slug: String(row.slug),
-    category: String(row.category),
+    category: primaryCat,
+    categories: parsedCats,
     subcategory: String(row.subcategory),
     description: String(row.description),
     price: Number(row.price),
     compare_at_price: row.compare_at_price !== null && row.compare_at_price !== undefined ? Number(row.compare_at_price) : null,
     stock: Number(row.stock),
-    image_url: String(row.image_url),
+    image_url: primaryImage,
+    images: parsedImages,
+    image_focal_point: primaryFocalPoint,
+    image_focal_points: parsedFocalPoints,
     is_customizable: Boolean(row.is_customizable),
     customization_type: String(row.customization_type),
     available_sizes: JSON.parse(String(row.available_sizes || '[]')),
     available_colors: JSON.parse(String(row.available_colors || '[]')),
+    show_color: row.show_color === undefined || row.show_color === null ? true : Boolean(row.show_color),
+    show_size: row.show_size === undefined || row.show_size === null ? true : Boolean(row.show_size),
     fabric_or_material: String(row.fabric_or_material),
+    placement_coords: parsedPlacementCoords,
     is_featured: Boolean(row.is_featured),
     featured_order: Number(row.featured_order ?? 999),
     promo_badge: String(row.promo_badge || ''),
@@ -968,6 +1210,15 @@ function formatProductRow(row: Record<string, unknown>) {
     active: Boolean(row.active),
     created_at: String(row.created_at),
   };
+}
+
+function sanitizeFocalPoint(raw: unknown): { x: number; y: number; zoom: number } {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const x = typeof obj.x === 'number' && Number.isFinite(obj.x) ? Math.max(0, Math.min(100, Math.round(obj.x))) : 50;
+  const y = typeof obj.y === 'number' && Number.isFinite(obj.y) ? Math.max(0, Math.min(100, Math.round(obj.y))) : 50;
+  const rawZoom = typeof obj.zoom === 'number' && Number.isFinite(obj.zoom) ? obj.zoom : 1;
+  const zoom = Math.max(1, Math.min(2.4, Math.round(rawZoom * 100) / 100));
+  return { x, y, zoom };
 }
 
 function formatOrderRow(row: Record<string, unknown>) {
@@ -1187,7 +1438,15 @@ app.get('/api/products', (req, res) => {
   >[];
 
   if (category && category !== 'all') {
-    rows = rows.filter((r) => String(r.category) === category);
+    rows = rows.filter((r) => {
+      if (String(r.category) === category) return true;
+      try {
+        const cats = JSON.parse(String(r.categories_json || '[]'));
+        return Array.isArray(cats) && cats.includes(category);
+      } catch {
+        return false;
+      }
+    });
   }
   if (search) {
     rows = rows.filter(
@@ -1371,14 +1630,14 @@ app.post('/api/geocode/reverse', async (req, res) => {
 // ---------- Checkout UPI QR & Orders ----------
 app.post('/api/checkout/upi-qr', async (req, res) => {
   const amount = Number(req.body?.amount);
-  const note = String(req.body?.note || 'Kora and Zari Order').replace(/[^a-zA-Z0-9 -]/g, '').slice(0, 50);
+  const note = String(req.body?.note || 'Vastrotam Order').replace(/[^a-zA-Z0-9 -]/g, '').slice(0, 50);
   if (!Number.isFinite(amount) || amount <= 0 || amount > 10000000) {
     res.status(400).json({ error: 'Invalid payment amount.' });
     return;
   }
 
-  const merchantVpa = process.env.UPI_MERCHANT_VPA || 'korazari@upi';
-  const upiUri = `upi://pay?pa=${encodeURIComponent(merchantVpa)}&pn=${encodeURIComponent('Kora & Zari')}&am=${amount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(note)}`;
+  const merchantVpa = process.env.UPI_MERCHANT_VPA || 'vastrotam@upi';
+  const upiUri = `upi://pay?pa=${encodeURIComponent(merchantVpa)}&pn=${encodeURIComponent('Vastrotam')}&am=${amount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(note)}`;
 
   try {
     const qrDataUrl = await QRCode.toDataURL(upiUri, {
@@ -1489,8 +1748,8 @@ app.post('/api/orders', async (req, res) => {
           category: String(prod.category),
           image_url: String(prod.image_url),
           quantity: qty,
-          size: String(item.size || 'Standard').slice(0, 60),
-          color: String(item.color || 'Default').slice(0, 60),
+          size: String(item.size ?? '').slice(0, 60),
+          color: String(item.color ?? '').slice(0, 60),
           unit_price: unitPrice,
           customization: item.customization || undefined,
         });
@@ -1633,11 +1892,11 @@ app.get('/api/admin/overview', requireAdmin, (_req, res) => {
     .filter((o) => o.status !== 'Delivered')
     .reduce((sum, o) => sum + o.cod_balance, 0);
 
-  const categoryMap: Record<string, { category: string; label: string; revenue: number; units: number }> = {
-    sarees: { category: 'sarees', label: 'Sarees', revenue: 0, units: 0 },
-    customization: { category: 'customization', label: 'Customization', revenue: 0, units: 0 },
-    jewellery: { category: 'jewellery', label: 'Jewellery', revenue: 0, units: 0 },
-  };
+  const customCfg = getCustomizationConfig();
+  const categoryMap: Record<string, { category: string; label: string; revenue: number; units: number }> = {};
+  for (const cat of customCfg.categories) {
+    categoryMap[cat.slug] = { category: cat.slug, label: cat.label, revenue: 0, units: 0 };
+  }
 
   const cityMap = new Map<string, { city: string; orders: number; revenue: number }>();
   const statusMap = new Map<string, number>();
@@ -1660,10 +1919,11 @@ app.get('/api/admin/overview', requireAdmin, (_req, res) => {
         item.category === 'mens-printable' || item.category === 'embroidery'
           ? 'customization'
           : item.category;
-      if (categoryMap[catKey]) {
-        categoryMap[catKey].revenue += item.unit_price * item.quantity;
-        categoryMap[catKey].units += item.quantity;
+      if (!categoryMap[catKey]) {
+        categoryMap[catKey] = { category: catKey, label: catKey, revenue: 0, units: 0 };
       }
+      categoryMap[catKey].revenue += item.unit_price * item.quantity;
+      categoryMap[catKey].units += item.quantity;
     }
 
     const emailKey = order.customer_email.toLowerCase();
@@ -1769,24 +2029,37 @@ app.post('/api/admin/products', requireAdmin, (req, res) => {
   const {
     name,
     category,
+    categories,
     subcategory,
     description,
     price,
     compare_at_price,
     stock,
     image_url,
+    images,
+    image_focal_point,
+    image_focal_points,
     is_customizable,
     customization_type,
     available_sizes,
     available_colors,
+    show_color,
+    show_size,
     fabric_or_material,
+    placement_coords,
     is_featured,
     featured_order,
     promo_badge,
     promo_tone,
   } = req.body || {};
 
-  if (!name || !category || !Number.isFinite(Number(price)) || Number(price) <= 0) {
+  const parsedCategories = Array.isArray(categories)
+    ? categories.map((c: unknown) => String(c).trim()).filter(Boolean)
+    : [];
+  const primaryCategory = String(category || parsedCategories[0] || '').trim();
+  const finalCategories = parsedCategories.length > 0 ? parsedCategories : primaryCategory ? [primaryCategory] : [];
+
+  if (!name || !primaryCategory || !Number.isFinite(Number(price)) || Number(price) <= 0) {
     res.status(400).json({ error: 'Product name, category, and positive price are required.' });
     return;
   }
@@ -1809,28 +2082,59 @@ app.post('/api/admin/products', requireAdmin, (req, res) => {
       : null;
   const cleanTone = promo_tone === 'teal' || promo_tone === 'peach' ? promo_tone : 'coral';
 
+  const validImages = Array.isArray(images)
+    ? images.filter((u: unknown): u is string => isValidImageUrl(u)).map((u: string) => u.trim())
+    : [];
+  const fallbackImage = isValidImageUrl(image_url)
+    ? image_url.trim()
+    : defaultImages[primaryCategory] || defaultImages.sarees;
+  const finalImages = validImages.length > 0 ? validImages : [fallbackImage];
+  const resolvedImage = finalImages[0];
+
+  const finalFocalPoints = finalImages.map((_, idx) =>
+    Array.isArray(image_focal_points)
+      ? sanitizeFocalPoint(image_focal_points[idx])
+      : idx === 0 && image_focal_point
+        ? sanitizeFocalPoint(image_focal_point)
+        : { x: 50, y: 50, zoom: 1 }
+  );
+
+  const coordsJson =
+    placement_coords && typeof placement_coords === 'object' && !Array.isArray(placement_coords)
+      ? JSON.stringify(placement_coords)
+      : '{}';
+
+  const showColorInt = show_color === false ? 0 : 1;
+  const showSizeInt = show_size === false ? 0 : 1;
+
   db.prepare(`
     INSERT INTO products (
-      id, name, slug, category, subcategory, description, price, compare_at_price, stock, image_url,
-      is_customizable, customization_type, available_sizes, available_colors, fabric_or_material,
+      id, name, slug, category, categories_json, subcategory, description, price, compare_at_price, stock, image_url, images_json, image_focal_points_json,
+      is_customizable, customization_type, available_sizes, available_colors, show_color, show_size, fabric_or_material, placement_coords_json,
       is_featured, featured_order, promo_badge, promo_tone, active, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
   `).run(
     id,
     String(name).trim().slice(0, 120),
     slug,
-    String(category),
-    String(subcategory || 'Curated').trim().slice(0, 60),
+    primaryCategory,
+    JSON.stringify(finalCategories),
+    String(subcategory || 'Curated').trim().slice(0, 120),
     String(description || '').trim().slice(0, 600),
     Math.round(Number(price)),
     parsedCompareAt,
     Math.max(0, Math.round(Number(stock || 0))),
-    typeof image_url === 'string' && image_url.startsWith('/') ? image_url : defaultImages[category] || defaultImages.sarees,
+    resolvedImage,
+    JSON.stringify(finalImages),
+    JSON.stringify(finalFocalPoints),
     is_customizable ? 1 : 0,
     String(customization_type || 'none'),
     JSON.stringify(Array.isArray(available_sizes) && available_sizes.length ? available_sizes : ['Standard']),
     JSON.stringify(Array.isArray(available_colors) && available_colors.length ? available_colors : ['Black', 'Cream', 'White']),
-    String(fabric_or_material || 'Artisanal Craft').trim().slice(0, 120),
+    showColorInt,
+    showSizeInt,
+    String(fabric_or_material || 'Artisanal Craft').trim().slice(0, 180),
+    coordsJson,
     is_featured ? 1 : 0,
     Number.isFinite(Number(featured_order)) ? Math.round(Number(featured_order)) : 999,
     typeof promo_badge === 'string' ? promo_badge.trim().slice(0, 28) : '',
@@ -1860,8 +2164,84 @@ app.patch('/api/admin/products/:id', requireAdmin, (req, res) => {
   const stock = req.body?.stock !== undefined ? Math.max(0, Math.round(Number(req.body.stock))) : Number(existing.stock);
   const active = req.body?.active !== undefined ? (req.body.active ? 1 : 0) : Number(existing.active);
   const name = req.body?.name ? String(req.body.name).trim().slice(0, 120) : String(existing.name);
+  const description = req.body?.description !== undefined
+    ? String(req.body.description).trim().slice(0, 600)
+    : String(existing.description);
+
+  const incomingCategories = Array.isArray(req.body?.categories)
+    ? req.body.categories.map((c: unknown) => String(c).trim()).filter(Boolean)
+    : null;
+  const primaryCategory =
+    req.body?.category && String(req.body.category).trim()
+      ? String(req.body.category).trim()
+      : incomingCategories && incomingCategories.length > 0
+        ? incomingCategories[0]
+        : String(existing.category);
+  const categoriesJson =
+    incomingCategories && incomingCategories.length > 0
+      ? JSON.stringify(incomingCategories)
+      : req.body?.category
+        ? JSON.stringify([primaryCategory])
+        : String(existing.categories_json || JSON.stringify([primaryCategory]));
+
+  const subcategory = req.body?.subcategory !== undefined
+    ? String(req.body.subcategory).trim().slice(0, 120) || 'Curated'
+    : String(existing.subcategory);
+
+  const incomingImages = Array.isArray(req.body?.images)
+    ? req.body.images.filter((u: unknown): u is string => isValidImageUrl(u)).map((u: string) => u.trim())
+    : null;
+
+  let imageUrl = req.body?.image_url !== undefined && isValidImageUrl(req.body.image_url)
+    ? String(req.body.image_url).trim()
+    : String(existing.image_url);
+  let imagesJson = String(existing.images_json || '[]');
+  if (incomingImages && incomingImages.length > 0) {
+    imageUrl = incomingImages[0];
+    imagesJson = JSON.stringify(incomingImages);
+  } else if (req.body?.image_url !== undefined && isValidImageUrl(req.body.image_url)) {
+    let existingImgs: string[] = [];
+    try {
+      const parsed = JSON.parse(imagesJson);
+      if (Array.isArray(parsed)) existingImgs = parsed.filter((u): u is string => isValidImageUrl(u));
+    } catch {
+      existingImgs = [];
+    }
+    if (existingImgs.length === 0) {
+      imagesJson = JSON.stringify([imageUrl]);
+    } else {
+      existingImgs[0] = imageUrl;
+      imagesJson = JSON.stringify(existingImgs);
+    }
+  }
+
+  const incomingFocalPoints = Array.isArray(req.body?.image_focal_points)
+    ? req.body.image_focal_points
+    : null;
+  let existingFocalList: unknown[] = [];
+  try {
+    const parsed = JSON.parse(String(existing.image_focal_points_json || '[]'));
+    if (Array.isArray(parsed)) existingFocalList = parsed;
+  } catch {
+    existingFocalList = [];
+  }
+  const finalImageCount = (() => {
+    try {
+      const parsed = JSON.parse(imagesJson);
+      return Array.isArray(parsed) && parsed.length > 0 ? parsed.length : 1;
+    } catch {
+      return 1;
+    }
+  })();
+  const finalFocalPoints = Array.from({ length: finalImageCount }, (_, idx) => {
+    if (incomingFocalPoints) return sanitizeFocalPoint(incomingFocalPoints[idx]);
+    if (idx === 0 && req.body?.image_focal_point) return sanitizeFocalPoint(req.body.image_focal_point);
+    return sanitizeFocalPoint(existingFocalList[idx]);
+  });
+  const imageFocalPointsJson = JSON.stringify(finalFocalPoints);
+
   const fabric = req.body?.fabric_or_material !== undefined
-    ? String(req.body.fabric_or_material).trim().slice(0, 120)
+    ? String(req.body.fabric_or_material).trim().slice(0, 180)
     : String(existing.fabric_or_material);
   const sizesJson = Array.isArray(req.body?.available_sizes) && req.body.available_sizes.length > 0
     ? JSON.stringify(req.body.available_sizes.map((s: unknown) => String(s).trim()).filter(Boolean))
@@ -1869,6 +2249,26 @@ app.patch('/api/admin/products/:id', requireAdmin, (req, res) => {
   const colorsJson = Array.isArray(req.body?.available_colors) && req.body.available_colors.length > 0
     ? JSON.stringify(req.body.available_colors.map((c: unknown) => String(c).trim()).filter(Boolean))
     : String(existing.available_colors);
+  const showColor =
+    req.body?.show_color !== undefined
+      ? req.body.show_color
+        ? 1
+        : 0
+      : existing.show_color !== undefined && existing.show_color !== null
+        ? Number(existing.show_color)
+        : 1;
+  const showSize =
+    req.body?.show_size !== undefined
+      ? req.body.show_size
+        ? 1
+        : 0
+      : existing.show_size !== undefined && existing.show_size !== null
+        ? Number(existing.show_size)
+        : 1;
+  const placementCoordsJson =
+    req.body?.placement_coords && typeof req.body.placement_coords === 'object' && !Array.isArray(req.body.placement_coords)
+      ? JSON.stringify(req.body.placement_coords)
+      : String(existing.placement_coords_json || '{}');
   const isCustomizable = req.body?.is_customizable !== undefined
     ? (req.body.is_customizable ? 1 : 0)
     : Number(existing.is_customizable);
@@ -1888,17 +2288,27 @@ app.patch('/api/admin/products/:id', requireAdmin, (req, res) => {
 
   db.prepare(`
     UPDATE products
-    SET name = ?, price = ?, compare_at_price = ?, stock = ?, active = ?, fabric_or_material = ?, available_sizes = ?, available_colors = ?, is_customizable = ?, is_featured = ?, featured_order = ?, promo_badge = ?, promo_tone = ?
+    SET name = ?, category = ?, categories_json = ?, subcategory = ?, description = ?, price = ?, compare_at_price = ?, stock = ?, image_url = ?, images_json = ?, image_focal_points_json = ?, active = ?, fabric_or_material = ?, available_sizes = ?, available_colors = ?, show_color = ?, show_size = ?, placement_coords_json = ?, is_customizable = ?, is_featured = ?, featured_order = ?, promo_badge = ?, promo_tone = ?
     WHERE id = ?
   `).run(
     name,
+    primaryCategory,
+    categoriesJson,
+    subcategory,
+    description,
     price,
     compareAtPrice,
     stock,
+    imageUrl,
+    imagesJson,
+    imageFocalPointsJson,
     active,
     fabric,
     sizesJson,
     colorsJson,
+    showColor,
+    showSize,
+    placementCoordsJson,
     isCustomizable,
     isFeatured,
     featuredOrder,
@@ -1916,7 +2326,8 @@ app.get('/api/frontpage-config', (_req, res) => {
 });
 
 app.put('/api/admin/frontpage-config', requireAdmin, (req, res) => {
-  const { sectionTitle, sectionSubtitle, allTabMode } = req.body || {};
+  const { sectionTitle, sectionSubtitle, allTabMode, categoryTabs } = req.body || {};
+  const existing = getFrontpageConfig();
   const sanitized = {
     sectionTitle:
       typeof sectionTitle === 'string' && sectionTitle.trim()
@@ -1927,6 +2338,7 @@ app.put('/api/admin/frontpage-config', requireAdmin, (req, res) => {
         ? sectionSubtitle.trim().slice(0, 180)
         : DEFAULT_FRONTPAGE_CONFIG.sectionSubtitle,
     allTabMode: allTabMode === 'featured_only' ? 'featured_only' : 'featured_first',
+    categoryTabs: sanitizeCategoryTabs(categoryTabs ?? existing.categoryTabs),
   };
 
   db.prepare(
@@ -1981,11 +2393,33 @@ app.get('/api/customization-config', (_req, res) => {
 });
 
 app.put('/api/admin/customization-config', requireAdmin, (req, res) => {
-  const { techniques, placements, colors, fabrics } = req.body || {};
+  const { techniques, placements, colors, fabrics, categories, subcategories, sizes } = req.body || {};
   if (!Array.isArray(techniques) || !Array.isArray(placements) || !Array.isArray(colors) || !Array.isArray(fabrics)) {
     res.status(400).json({ error: 'Invalid customization configuration payload.' });
     return;
   }
+
+  const existing = getCustomizationConfig();
+
+  const sanitizedCategories = Array.isArray(categories)
+    ? categories
+        .filter((cat) => cat && typeof cat.label === 'string' && cat.label.trim().length > 0)
+        .map((cat) => {
+          const cleanLabel = String(cat.label).trim().slice(0, 40);
+          const rawSlug = typeof cat.slug === 'string' && cat.slug.trim() ? cat.slug.trim() : cleanLabel;
+          const cleanSlug = rawSlug
+            .toLowerCase()
+            .replace(/[^a-z0-9-]+/g, '-')
+            .replace(/(^-|-$)/g, '') || `cat-${Date.now()}`;
+          return {
+            slug: cleanSlug,
+            label: cleanLabel,
+            image_url: isValidImageUrl(cat.image_url)
+              ? String(cat.image_url).trim()
+              : '/src/assets/images/hero_kora_zari_1795444899389.jpg',
+          };
+        })
+    : existing.categories;
 
   const sanitized = {
     techniques: techniques
@@ -1997,19 +2431,33 @@ app.put('/api/admin/customization-config', requireAdmin, (req, res) => {
         description: String(t.description || '').trim().slice(0, 140),
         active: Boolean(t.active !== false),
       })),
-    placements: placements.map((p) => String(p).trim().slice(0, 50)).filter(Boolean),
+    placements: placements.map((p) => String(p).trim().slice(0, 80)).filter(Boolean),
     colors: colors
-      .filter((c) => c && typeof c.name === 'string' && typeof c.hex === 'string')
+      .filter((c) => c && typeof c.name === 'string' && c.name.trim().length > 0 && typeof c.hex === 'string')
       .map((c) => ({
         name: String(c.name).trim().slice(0, 40),
         hex: /^#[0-9a-fA-F]{6}$/.test(String(c.hex).trim()) ? String(c.hex).trim() : '#006D77',
       })),
     fabrics: fabrics.map((f) => String(f).trim().slice(0, 80)).filter(Boolean),
+    categories: sanitizedCategories.length > 0 ? sanitizedCategories : existing.categories,
+    subcategories: Array.isArray(subcategories)
+      ? Array.from(new Set(subcategories.map((s) => String(s).trim().slice(0, 60)).filter(Boolean)))
+      : existing.subcategories,
+    sizes: Array.isArray(sizes)
+      ? Array.from(new Set(sizes.map((s) => String(s).trim().slice(0, 40)).filter(Boolean)))
+      : existing.sizes,
   };
 
   db.prepare(
     "INSERT INTO customization_config (key, value_json) VALUES ('global', ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json"
   ).run(JSON.stringify(sanitized));
+
+  // Keep frontpage categoryTabs in sync with new/renamed categories
+  const fp = getFrontpageConfig();
+  const syncedFp = { ...fp, categoryTabs: sanitizeCategoryTabs(fp.categoryTabs) };
+  db.prepare(
+    "INSERT INTO customization_config (key, value_json) VALUES ('frontpage', ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json"
+  ).run(JSON.stringify(syncedFp));
 
   res.json({ config: sanitized });
 });
@@ -2112,7 +2560,7 @@ async function startServer() {
   }
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Kora & Zari server listening on http://0.0.0.0:${PORT}`);
+    console.log(`Vastrotam server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

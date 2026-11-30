@@ -9,6 +9,7 @@ import { CartDrawer } from './components/CartDrawer';
 import { CheckoutView } from './components/CheckoutView';
 import { AppView, Header } from './components/Header';
 import { HeroSection } from './components/HeroSection';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { OrderTrackingView } from './components/OrderTrackingView';
 import { CatalogTab, ProductCatalog } from './components/ProductCatalog';
 import { ProductDetailPage } from './components/ProductDetailPage';
@@ -37,7 +38,22 @@ const FALLBACK_CUSTOM_CONFIG: CustomizationConfig = {
     { id: 'tech-glitter', name: 'Glitter Print', surcharge: 390, description: 'Sparkle-flake heat-cured print', active: true },
     { id: 'tech-metallic', name: 'Metallic Print', surcharge: 420, description: 'Mirror-sheen metallic foil finish', active: true },
   ],
-  placements: ['Left Chest', 'Center Chest', 'Full Back', 'Sleeve', 'Collar & Placket'],
+  placements: [
+    'Full Front (12" x 14")',
+    'Medium Front (8" x 8")',
+    'Center Chest (5" x 5")',
+    'Right Chest (5" x 5")',
+    'Left Chest (5" x 5")',
+    'Across Chest (4" x 12")',
+    'Right Vertical (5" x 14")',
+    'Left Vertical (5" x 14")',
+    'Front Bottom Right (5" x 6")',
+    'Front Bottom Left (5" x 6")',
+    'Full Back (12" x 14")',
+    'Medium Back (8" x 8")',
+    'Locker Patch Area (4" x 4")',
+    'Across Shoulders (4" x 14")',
+  ],
   colors: [
     { name: 'Black', hex: '#1C1C1E' },
     { name: 'Cream', hex: '#F3ECE1' },
@@ -53,12 +69,79 @@ const FALLBACK_CUSTOM_CONFIG: CustomizationConfig = {
     { name: 'Terracotta', hex: '#E29578' },
   ],
   fabrics: ['260 GSM Combed Organic Cotton', '100% Pre-Washed Flax Linen'],
+  categories: [
+    {
+      slug: 'sarees',
+      label: 'Sarees',
+      image_url: '/src/assets/images/product_banarasi_saree_1795444899339.jpg',
+    },
+    {
+      slug: 'customization',
+      label: 'Customization',
+      image_url: '/src/assets/images/product_mens_printable_1795444900163.jpg',
+    },
+    {
+      slug: 'jewellery',
+      label: 'Jewellery',
+      image_url: '/src/assets/images/product_heirloom_jewellery_1795444899445.jpg',
+    },
+  ],
+  subcategories: [
+    'Banarasi Silk',
+    'Chanderi & Organza',
+    'Custom Tees',
+    'Custom Shirts',
+    'Custom Polos',
+    'Custom Kurtas',
+    'Custom Ethnic',
+    'Custom Outerwear',
+    'Kundan & Bridal',
+    'Temple Jewellery',
+    'Meenakari',
+  ],
+  sizes: [
+    'Standard (5.5m + Blouse)',
+    'XS',
+    'S',
+    'M',
+    'L',
+    'XL',
+    'XXL',
+    '3XL',
+    'Free Size',
+    '2.4',
+    '2.6',
+    '2.8',
+    'Adjustable',
+  ],
 };
 
 const DEFAULT_FRONTPAGE_CONFIG: FrontpageConfig = {
   sectionTitle: 'Featured Collections',
   sectionSubtitle: 'Browse our curated sarees, customizable apparel, and heirloom jewellery.',
   allTabMode: 'featured_first',
+  categoryTabs: [
+    {
+      id: 'all',
+      label: 'All Collections',
+      image_url: '/src/assets/images/hero_kora_zari_1795444899389.jpg',
+    },
+    {
+      id: 'sarees',
+      label: 'Sarees',
+      image_url: '/src/assets/images/product_banarasi_saree_1795444899339.jpg',
+    },
+    {
+      id: 'customization',
+      label: 'Customization',
+      image_url: '/src/assets/images/product_mens_printable_1795444900163.jpg',
+    },
+    {
+      id: 'jewellery',
+      label: 'Jewellery',
+      image_url: '/src/assets/images/product_heirloom_jewellery_1795444899445.jpg',
+    },
+  ],
 };
 
 export default function App() {
@@ -188,7 +271,13 @@ export default function App() {
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const matched = products.filter((p) => {
-      if (selectedCategory !== 'all' && p.category !== selectedCategory) return false;
+      if (
+        selectedCategory !== 'all' &&
+        p.category !== selectedCategory &&
+        !(p.categories && p.categories.includes(selectedCategory))
+      ) {
+        return false;
+      }
       if (selectedCategory === 'all' && !q && frontpageConfig.allTabMode === 'featured_only' && !p.is_featured) {
         return false;
       }
@@ -257,8 +346,8 @@ export default function App() {
       {
         product,
         quantity: 1,
-        size: product.available_sizes[0] || 'Standard',
-        color: product.available_colors[0] || 'Default',
+        size: product.show_size === false ? '' : product.available_sizes[0] || 'Standard',
+        color: product.show_color === false ? '' : product.available_colors[0] || 'Default',
       },
     ]);
   };
@@ -301,7 +390,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 right-4 z-50 max-w-sm bg-white border border-[#006D77] rounded-xl shadow-lg p-4 flex items-start gap-3"
+          className="fixed bottom-20 md:bottom-4 right-4 left-4 sm:left-auto z-50 sm:max-w-sm bg-white border border-[#006D77] rounded-xl shadow-lg p-4 flex items-start gap-3"
         >
           <BellRing className="w-5 h-5 text-[#006D77] shrink-0 mt-0.5" aria-hidden="true" />
           <div className="flex-1 min-w-0">
@@ -332,7 +421,7 @@ export default function App() {
         </div>
       )}
 
-      <main className="flex-1">
+      <main className="flex-1 pb-16 md:pb-0">
         {activeView === 'storefront' && (
           <>
             <HeroSection
@@ -354,6 +443,7 @@ export default function App() {
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
               frontpageConfig={frontpageConfig}
+              categories={customConfig.categories}
               onOpenProduct={handleOpenProductPage}
               onQuickAdd={handleQuickAdd}
             />
@@ -461,10 +551,10 @@ export default function App() {
         )}
       </main>
 
-      <footer className="bg-white border-t border-[#D2E4E8] py-8">
+      <footer className="bg-white border-t border-[#D2E4E8] py-8 pb-24 md:pb-8">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#466369]">
           <p className="font-medium text-[#0F292E]">
-            Kora &amp; Zari — Sarees, Customization &amp; Jewellery
+            Vastrotam — Sarees, Customization &amp; Jewellery
           </p>
           <div className="flex items-center gap-6">
             <button type="button" onClick={() => setActiveView('storefront')} className="hover:text-[#006D77] cursor-pointer">
@@ -482,6 +572,24 @@ export default function App() {
           </div>
         </div>
       </footer>
+
+      {activeView !== 'product' && activeView !== 'checkout' && (
+        <MobileBottomNav
+          activeView={activeView}
+          cartCount={totalBagCount}
+          onNavigate={(view) => {
+            setActiveView(view);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onShopCatalog={() => {
+            setActiveView('storefront');
+            window.setTimeout(() => {
+              document.getElementById('catalog-section')?.scrollIntoView({ behavior: 'smooth' });
+            }, 60);
+          }}
+          onOpenCart={() => setCartOpen(true)}
+        />
+      )}
 
       <CartDrawer
         open={cartOpen}

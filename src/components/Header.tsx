@@ -27,18 +27,23 @@ export function Header({ activeView, onNavigate, cartCount, onOpenCart }: Header
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#D2E4E8]">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 md:gap-8">
-        {/* Zone 1: Single-line Brand Wordmark */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 md:h-16 flex items-center justify-between gap-3 md:gap-8">
+        {/* Zone 1: Vastrotam Logo + Single-line Brand Wordmark */}
         <button
           type="button"
           onClick={() => handleSelect('storefront')}
-          className="text-xl sm:text-2xl font-semibold tracking-tight text-[#006D77] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#006D77] rounded"
+          className="inline-flex items-center gap-2.5 text-xl sm:text-2xl font-semibold tracking-tight text-[#006D77] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#006D77] rounded"
           style={{ fontFamily: 'var(--font-display)' }}
         >
-          Kora &amp; Zari
+          <img
+            src="/vastrotam-logo.svg"
+            alt="Vastrotam logo"
+            className="w-8 h-8 md:w-9 md:h-9 rounded-lg shrink-0"
+          />
+          <span>Vastrotam</span>
         </button>
 
-        {/* Zone 2: 5 concise single-line text links */}
+        {/* Zone 2: Concise single-line text links */}
         <nav aria-label="Primary Navigation" className="hidden md:flex items-center gap-7 text-sm font-medium">
           {NAV_ITEMS.map((item) => {
             const isActive = activeView === item.id;
@@ -64,7 +69,7 @@ export function Header({ activeView, onNavigate, cartCount, onOpenCart }: Header
           <button
             type="button"
             onClick={onOpenCart}
-            className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] rounded-lg bg-[#006D77] text-white text-sm font-medium hover:bg-[#00575F] transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006D77]"
+            className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 min-h-[38px] md:min-h-[40px] rounded-lg bg-[#006D77] text-white text-xs sm:text-sm font-medium hover:bg-[#00575F] transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006D77]"
           >
             <ShoppingBag className="w-4 h-4" aria-hidden="true" />
             <span>Bag</span>

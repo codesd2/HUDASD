@@ -260,7 +260,7 @@ export function OrderTrackingView({
                     <div className="flex-1 min-w-0">
                       <p className="text-sm font-semibold text-[#0F292E]">{item.name}</p>
                       <p className="text-xs text-[#466369]">
-                        Qty {item.quantity} · {item.size} · {item.color}
+                        {[`Qty ${item.quantity}`, item.size, item.color].filter(Boolean).join(' · ')}
                       </p>
                       {item.customization && (
                         <p className="text-xs text-[#006D77] mt-0.5">

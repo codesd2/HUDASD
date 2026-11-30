@@ -1,5 +1,6 @@
 import { ArrowRight, Trash2, X } from 'lucide-react';
 import { formatINR } from '../lib/api';
+import { getImageFocalStyle } from '../lib/imageFocal';
 import { CartItem } from '../types';
 
 interface CartDrawerProps {
@@ -31,10 +32,13 @@ export function CartDrawer({
       role="dialog"
       aria-modal="true"
       aria-label="Shopping Bag"
-      className="fixed inset-0 z-50 bg-[#0F292E]/55 backdrop-blur-xs flex justify-end"
+      className="fixed inset-0 z-50 bg-[#0F292E]/55 backdrop-blur-xs flex items-end sm:items-stretch justify-center sm:justify-end"
     >
-      <div className="w-full max-w-md bg-white h-full flex flex-col border-l border-[#D2E4E8] shadow-2xl">
-        <div className="px-5 py-4 border-b border-[#D2E4E8] flex items-center justify-between">
+      <div className="w-full sm:max-w-md bg-white max-h-[88vh] sm:max-h-full sm:h-full rounded-t-3xl sm:rounded-none flex flex-col border-t sm:border-t-0 sm:border-l border-[#D2E4E8] shadow-2xl">
+        <div className="sm:hidden flex justify-center pt-2.5 pb-1">
+          <div className="w-10 h-1 rounded-full bg-[#C6DCE1]" aria-hidden="true" />
+        </div>
+        <div className="px-5 py-3.5 sm:py-4 border-b border-[#D2E4E8] flex items-center justify-between">
           <div>
             <h2 className="text-lg font-semibold text-[#0F292E]" style={{ fontFamily: 'var(--font-display)' }}>
               Shopping Bag
@@ -69,12 +73,15 @@ export function CartDrawer({
                   key={item.cartItemId}
                   className="p-3.5 rounded-xl bg-[#EDF6F9] border border-[#D2E4E8] flex gap-3.5"
                 >
-                  <img
-                    src={item.product.image_url}
-                    alt={item.product.name}
-                    referrerPolicy="no-referrer"
-                    className="w-20 h-20 rounded-lg object-cover shrink-0 bg-white border border-[#D2E4E8]"
-                  />
+                  <div className="w-20 h-20 rounded-lg overflow-hidden shrink-0 bg-white border border-[#D2E4E8]">
+                    <img
+                      src={item.product.image_url}
+                      alt={item.product.name}
+                      referrerPolicy="no-referrer"
+                      style={getImageFocalStyle(item.product.image_focal_point)}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-start justify-between gap-2">
                       <p className="text-sm font-semibold text-[#0F292E] leading-snug">{item.product.name}</p>
@@ -87,14 +94,15 @@ export function CartDrawer({
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
-                    <p className="mt-0.5 text-xs text-[#466369]">
-                      {item.size} · {item.color}
-                    </p>
+                    {[item.size, item.color].filter(Boolean).length > 0 && (
+                      <p className="mt-0.5 text-xs text-[#466369]">
+                        {[item.size, item.color].filter(Boolean).join(' · ')}
+                      </p>
+                    )}
 
                     {item.customization && (
                       <p className="mt-1 text-xs text-[#006D77] font-medium">
                         {item.customization.technique} · {item.customization.placement}
-                        {item.customization.finishColorName ? ` · ${item.customization.finishColorName}` : ''}
                       </p>
                     )}
 

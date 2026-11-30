@@ -1,4 +1,4 @@
-export type ProductCategory = 'sarees' | 'customization' | 'jewellery';
+export type ProductCategory = string;
 
 export type CustomizationType = 'none' | 'print' | 'embroidery';
 
@@ -17,6 +17,25 @@ export interface ColorSwatch {
   hex: string;
 }
 
+export interface CategoryDefinition {
+  slug: string;
+  label: string;
+  image_url?: string;
+}
+
+export interface ImageFocalPoint {
+  x: number;
+  y: number;
+  zoom?: number;
+}
+
+export interface PlacementCoords {
+  xPct: number;
+  yPct: number;
+  wPct?: number;
+  hPct?: number;
+}
+
 export interface TechniqueOption {
   id: string;
   name: string;
@@ -30,14 +49,26 @@ export interface CustomizationConfig {
   placements: string[];
   colors: ColorSwatch[];
   fabrics: string[];
+  categories: CategoryDefinition[];
+  subcategories: string[];
+  sizes: string[];
 }
 
 export type PromoTone = 'coral' | 'teal' | 'peach';
+
+export type CatalogTab = string;
+
+export interface CategoryTabItem {
+  id: CatalogTab;
+  label: string;
+  image_url: string;
+}
 
 export interface FrontpageConfig {
   sectionTitle: string;
   sectionSubtitle: string;
   allTabMode: 'featured_first' | 'featured_only';
+  categoryTabs: CategoryTabItem[];
 }
 
 export interface Product {
@@ -45,17 +76,24 @@ export interface Product {
   name: string;
   slug: string;
   category: ProductCategory;
+  categories?: ProductCategory[];
   subcategory: string;
   description: string;
   price: number;
   compare_at_price: number | null;
   stock: number;
   image_url: string;
+  images?: string[];
+  image_focal_point?: ImageFocalPoint;
+  image_focal_points?: ImageFocalPoint[];
   is_customizable: boolean;
   customization_type: CustomizationType;
   available_sizes: string[];
   available_colors: string[];
+  show_color?: boolean;
+  show_size?: boolean;
   fabric_or_material: string;
+  placement_coords?: Record<string, PlacementCoords>;
   is_featured: boolean;
   featured_order: number;
   promo_badge: string;
@@ -67,6 +105,7 @@ export interface Product {
 export interface ItemCustomization {
   technique: string;
   placement: string;
+  placementCoords?: PlacementCoords;
   artworkName?: string;
   artworkPreviewUrl?: string;
   finishColor?: string;

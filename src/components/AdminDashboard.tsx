@@ -12,24 +12,32 @@ import {
   Plus,
   Send,
   SlidersHorizontal,
+  Tag,
   Trash2,
   Truck,
+  Upload,
   X,
 } from 'lucide-react';
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { api, formatINR, getAdminToken, setAdminToken } from '../lib/api';
+import { DEFAULT_FOCAL_POINT, getImageFocalStyle, normalizeFocalPoint } from '../lib/imageFocal';
 import {
   AdminAnalyticsOverview,
+  CatalogTab,
+  CategoryDefinition,
+  CategoryTabItem,
   CityRate,
   CustomizationConfig,
   EmailNotificationLog,
   FrontpageConfig,
+  ImageFocalPoint,
   OrderRecord,
   OrderStatus,
   Product,
-  ProductCategory,
   PromoTone,
 } from '../types';
+import { AdminImageDragManager } from './AdminImageDragManager';
+import { MultiSelectDropdown, MultiSelectOption } from './MultiSelectDropdown';
 
 interface AdminDashboardProps {
   onCatalogChanged: () => Promise<void>;
@@ -42,6 +50,69 @@ interface AdminDashboardProps {
 type AdminTab = 'analytics' | 'frontpage' | 'orders' | 'inventory' | 'customization' | 'rates' | 'emails';
 
 const BUBBLE_PRESETS = ['', 'Sale', 'Discounted', '10% Off', '15% Off', '20% Off', '25% Off', '30% Off'];
+
+const DEFAULT_CATEGORY_TABS: CategoryTabItem[] = [
+  {
+    id: 'all',
+    label: 'All Collections',
+    image_url: '/src/assets/images/hero_kora_zari_1795444899389.jpg',
+  },
+  {
+    id: 'sarees',
+    label: 'Sarees',
+    image_url: '/src/assets/images/product_banarasi_saree_1795444899339.jpg',
+  },
+  {
+    id: 'customization',
+    label: 'Customization',
+    image_url: '/src/assets/images/product_mens_printable_1795444900163.jpg',
+  },
+  {
+    id: 'jewellery',
+    label: 'Jewellery',
+    image_url: '/src/assets/images/product_heirloom_jewellery_1795444899445.jpg',
+  },
+];
+
+const TAB_IMAGE_PRESETS = [
+  { label: 'Atelier Hero', url: '/src/assets/images/hero_kora_zari_1795444899389.jpg' },
+  { label: 'Banarasi Saree', url: '/src/assets/images/product_banarasi_saree_1795444899339.jpg' },
+  { label: 'Custom Apparel', url: '/src/assets/images/product_mens_printable_1795444900163.jpg' },
+  { label: 'Heirloom Jewellery', url: '/src/assets/images/product_heirloom_jewellery_1795444899445.jpg' },
+  { label: 'Embroidery Craft', url: '/src/assets/images/product_custom_embroidery_1795444899545.jpg' },
+];
+
+function compressImageToDataUrl(file: File, maxDim = 720): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas not supported.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', 0.84));
+      };
+      if (typeof reader.result === 'string') {
+        img.src = reader.result;
+      } else {
+        reject(new Error('Unexpected file format.'));
+      }
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 const ORDER_STATUSES: OrderStatus[] = [
   'Order Placed',
@@ -81,6 +152,7 @@ export function AdminDashboard({
     sectionTitle: 'Featured Collections',
     sectionSubtitle: 'Browse our curated sarees, customizable apparel, and heirloom jewellery.',
     allTabMode: 'featured_first',
+    categoryTabs: DEFAULT_CATEGORY_TABS,
   });
   const [frontpageDrafts, setFrontpageDrafts] = useState<
     Record<
@@ -104,19 +176,30 @@ export function AdminDashboard({
 
   // Add product form state
   const [newProdName, setNewProdName] = useState('');
-  const [newProdCategory, setNewProdCategory] = useState<ProductCategory>('customization');
-  const [newProdSubcategory, setNewProdSubcategory] = useState('');
+  const [newProdImages, setNewProdImages] = useState<string[]>([]);
+  const [newProdFocalPoints, setNewProdFocalPoints] = useState<ImageFocalPoint[]>([]);
+  const [newProdCategories, setNewProdCategories] = useState<string[]>(['customization']);
+  const [newProdSubcategories, setNewProdSubcategories] = useState<string[]>([]);
   const [newProdPrice, setNewProdPrice] = useState('');
   const [newProdStock, setNewProdStock] = useState('15');
-  const [newProdFabric, setNewProdFabric] = useState('260 GSM Combed Organic Cotton');
-  const [newProdSizes, setNewProdSizes] = useState('S, M, L, XL, XXL');
-  const [newProdColors, setNewProdColors] = useState('Black, Cream, White, Lite Blue, Sage, Maroon');
+  const [newProdFabrics, setNewProdFabrics] = useState<string[]>(['260 GSM Combed Organic Cotton']);
+  const [newProdSizesList, setNewProdSizesList] = useState<string[]>(['S', 'M', 'L', 'XL', 'XXL']);
+  const [newProdColorsList, setNewProdColorsList] = useState<string[]>(['Black', 'Cream', 'White', 'Lite Blue', 'Sage', 'Maroon']);
+  const [newProdShowColor, setNewProdShowColor] = useState(true);
+  const [newProdShowSize, setNewProdShowSize] = useState(true);
   const [newProdDesc, setNewProdDesc] = useState('');
   const [newProdCompareAt, setNewProdCompareAt] = useState('');
   const [newProdBubble, setNewProdBubble] = useState('');
   const [newProdTone, setNewProdTone] = useState<PromoTone>('coral');
   const [newProdFeatured, setNewProdFeatured] = useState(false);
   const [newProdCustomizable, setNewProdCustomizable] = useState(true);
+
+  // Taxonomy UI helpers in Inventory
+  const [showTaxonomyManager, setShowTaxonomyManager] = useState(false);
+  const [newCategoryLabel, setNewCategoryLabel] = useState('');
+  const [newCategoryImage, setNewCategoryImage] = useState('');
+  const [newSubcategoryInput, setNewSubcategoryInput] = useState('');
+  const [newSizeInput, setNewSizeInput] = useState('');
 
   // Add city rate form state
   const [newCity, setNewCity] = useState('');
@@ -128,17 +211,25 @@ export function AdminDashboard({
   // Inline city rate edits
   const [rateEdits, setRateEdits] = useState<Record<string, { delivery_fee: string; free_above: string; eta_days: string }>>({});
 
-  // Inline product edits (price, stock, fabric, sizes, colors, bubble, compare_at_price)
+  // Inline product edits (images, focal_points, name, desc, categories, subcategories, fabrics, sizes, colors, show_color, show_size, price, stock)
   const [prodEdits, setProdEdits] = useState<
     Record<
       string,
       {
+        name: string;
+        description: string;
+        images: string[];
+        focal_points: ImageFocalPoint[];
+        categories: string[];
+        subcategories: string[];
+        fabrics: string[];
+        sizes: string[];
+        colors: string[];
+        show_color: boolean;
+        show_size: boolean;
         price: string;
         compare_at_price: string;
         stock: string;
-        fabric: string;
-        sizes: string;
-        colors: string;
         promo_badge: string;
       }
     >
@@ -218,23 +309,64 @@ export function AdminDashboard({
       const pEdits: Record<
         string,
         {
+          name: string;
+          description: string;
+          images: string[];
+          focal_points: ImageFocalPoint[];
+          categories: string[];
+          subcategories: string[];
+          fabrics: string[];
+          sizes: string[];
+          colors: string[];
+          show_color: boolean;
+          show_size: boolean;
           price: string;
           compare_at_price: string;
           stock: string;
-          fabric: string;
-          sizes: string;
-          colors: string;
           promo_badge: string;
         }
       > = {};
       for (const p of prodRes.products) {
+        const parsedCats =
+          Array.isArray(p.categories) && p.categories.length > 0 ? p.categories : [p.category];
+        const parsedSubs = p.subcategory
+          ? p.subcategory
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [];
+        const parsedFabrics = p.fabric_or_material
+          ? p.fabric_or_material
+              .split(',')
+              .map((f) => f.trim())
+              .filter(Boolean)
+          : [];
+        const parsedImages =
+          Array.isArray(p.images) && p.images.length > 0
+            ? p.images
+            : p.image_url
+              ? [p.image_url]
+              : [];
+        const parsedFocals = parsedImages.map((_, idx) =>
+          normalizeFocalPoint(
+            p.image_focal_points?.[idx] ?? (idx === 0 ? p.image_focal_point : DEFAULT_FOCAL_POINT)
+          )
+        );
         pEdits[p.id] = {
+          name: p.name,
+          description: p.description,
+          images: parsedImages,
+          focal_points: parsedFocals,
+          categories: parsedCats,
+          subcategories: parsedSubs,
+          fabrics: parsedFabrics,
+          sizes: p.available_sizes,
+          colors: p.available_colors,
+          show_color: p.show_color !== false,
+          show_size: p.show_size !== false,
           price: String(p.price),
           compare_at_price: p.compare_at_price ? String(p.compare_at_price) : '',
           stock: String(p.stock),
-          fabric: p.fabric_or_material,
-          sizes: p.available_sizes.join(', '),
-          colors: p.available_colors.join(', '),
           promo_badge: p.promo_badge || '',
         };
       }
@@ -284,6 +416,58 @@ export function AdminDashboard({
     setActionFeedback(msg);
     window.setTimeout(() => setActionFeedback(''), 3500);
   };
+
+  const categoryDropdownOptions: MultiSelectOption[] = useMemo(
+    () =>
+      (customConfig?.categories || []).map((c) => ({
+        value: c.slug,
+        label: c.label,
+      })),
+    [customConfig?.categories]
+  );
+
+  const subcategoryDropdownOptions: MultiSelectOption[] = useMemo(
+    () =>
+      (customConfig?.subcategories || []).map((s) => ({
+        value: s,
+        label: s,
+      })),
+    [customConfig?.subcategories]
+  );
+
+  const fabricDropdownOptions: MultiSelectOption[] = useMemo(
+    () =>
+      (customConfig?.fabrics || []).map((f) => ({
+        value: f,
+        label: f,
+      })),
+    [customConfig?.fabrics]
+  );
+
+  const sizeDropdownOptions: MultiSelectOption[] = useMemo(
+    () =>
+      (customConfig?.sizes || []).map((s) => ({
+        value: s,
+        label: s,
+      })),
+    [customConfig?.sizes]
+  );
+
+  const colorDropdownOptions: MultiSelectOption[] = useMemo(
+    () =>
+      (customConfig?.colors || []).map((c) => ({
+        value: c.name,
+        label: c.name,
+        colorHex: c.hex,
+      })),
+    [customConfig?.colors]
+  );
+
+  const categoryLabelBySlug = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const c of customConfig?.categories || []) map[c.slug] = c.label;
+    return map;
+  }, [customConfig?.categories]);
 
   if (authChecking) {
     return (
@@ -365,42 +549,88 @@ export function AdminDashboard({
     }
   };
 
+  const handleProductImagesUpload = async (
+    target: 'new' | string,
+    files: FileList
+  ) => {
+    const fileList = Array.from(files);
+    if (fileList.length === 0) return;
+    try {
+      const dataUrls = await Promise.all(fileList.map((file) => compressImageToDataUrl(file)));
+      if (target === 'new') {
+        setNewProdImages((prev) => [...prev, ...dataUrls]);
+        setNewProdFocalPoints((prev) => [
+          ...prev,
+          ...dataUrls.map(() => ({ ...DEFAULT_FOCAL_POINT })),
+        ]);
+        showToast(`${dataUrls.length} product photo${dataUrls.length > 1 ? 's' : ''} added — drag to reposition or reorder.`);
+      } else {
+        setProdEdits((prev) => ({
+          ...prev,
+          [target]: {
+            ...prev[target],
+            images: [...(prev[target]?.images || []), ...dataUrls],
+            focal_points: [
+              ...(prev[target]?.focal_points || []),
+              ...dataUrls.map(() => ({ ...DEFAULT_FOCAL_POINT })),
+            ],
+          },
+        }));
+        showToast('Photo(s) added — drag inside the preview to reposition, then click "Save Changes".');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to process image.');
+    }
+  };
+
   const handleCreateProduct = async (e: FormEvent) => {
     e.preventDefault();
     try {
-      const parsedSizes = newProdSizes
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const parsedColors = newProdColors
-        .split(',')
-        .map((c) => c.trim())
-        .filter(Boolean);
-
+      const primaryCat = newProdCategories[0] || 'customization';
+      const cleanedImages = newProdImages.map((u) => u.trim()).filter(Boolean);
+      const cleanedFocals = cleanedImages.map((_, idx) =>
+        normalizeFocalPoint(newProdFocalPoints[idx] ?? DEFAULT_FOCAL_POINT)
+      );
       await api.createProduct({
         name: newProdName,
-        category: newProdCategory,
-        subcategory: newProdSubcategory || (newProdCategory === 'customization' ? 'Custom Apparel' : 'Atelier Edition'),
+        category: primaryCat,
+        categories: newProdCategories.length > 0 ? newProdCategories : [primaryCat],
+        subcategory:
+          newProdSubcategories.length > 0
+            ? newProdSubcategories.join(', ')
+            : primaryCat === 'customization'
+              ? 'Custom Apparel'
+              : 'Atelier Edition',
         price: Number(newProdPrice),
         compare_at_price: newProdCompareAt ? Number(newProdCompareAt) : null,
         stock: Number(newProdStock),
-        fabric_or_material: newProdFabric || 'Handcrafted',
-        description: newProdDesc || 'Curated Kora & Zari atelier piece.',
+        image_url: cleanedImages[0] || undefined,
+        images: cleanedImages.length > 0 ? cleanedImages : undefined,
+        image_focal_points: cleanedFocals.length > 0 ? cleanedFocals : undefined,
+        fabric_or_material:
+          newProdFabrics.length > 0 ? newProdFabrics.join(', ') : 'Handcrafted',
+        description: newProdDesc || 'Curated Vastrotam atelier piece.',
         is_customizable: newProdCustomizable,
         customization_type: newProdCustomizable ? 'print' : 'none',
-        available_sizes: parsedSizes.length ? parsedSizes : ['Standard'],
-        available_colors: parsedColors.length ? parsedColors : ['Black', 'Cream', 'White'],
+        available_sizes: newProdSizesList.length > 0 ? newProdSizesList : ['Standard'],
+        available_colors: newProdColorsList.length > 0 ? newProdColorsList : ['Black', 'Cream', 'White'],
+        show_color: newProdShowColor,
+        show_size: newProdShowSize,
         is_featured: newProdFeatured,
         featured_order: 1,
         promo_badge: newProdBubble.trim(),
         promo_tone: newProdTone,
       });
       setNewProdName('');
-      setNewProdSubcategory('');
+      setNewProdImages([]);
+      setNewProdFocalPoints([]);
+      setNewProdSubcategories([]);
       setNewProdPrice('');
       setNewProdCompareAt('');
       setNewProdBubble('');
       setNewProdFeatured(false);
+      setNewProdShowColor(true);
+      setNewProdShowSize(true);
       setNewProdDesc('');
       await Promise.all([loadAllAdminData(), onCatalogChanged()]);
       showToast('New inventory item added to storefront.');
@@ -412,26 +642,34 @@ export function AdminDashboard({
   const handleSaveProductRow = async (prod: Product) => {
     const edit = prodEdits[prod.id];
     if (!edit) return;
-    const parsedSizes = edit.sizes
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const parsedColors = edit.colors
-      .split(',')
-      .map((c) => c.trim())
-      .filter(Boolean);
-
+    const primaryCat = edit.categories[0] || prod.category;
+    const cleanedImages = edit.images.map((u) => u.trim()).filter(Boolean);
+    const finalImages = cleanedImages.length > 0 ? cleanedImages : [prod.image_url];
+    const finalFocals = finalImages.map((_, idx) =>
+      normalizeFocalPoint(edit.focal_points?.[idx] ?? DEFAULT_FOCAL_POINT)
+    );
     await api.updateProduct(prod.id, {
+      name: edit.name.trim() || prod.name,
+      description: edit.description,
+      image_url: finalImages[0] || prod.image_url,
+      images: finalImages,
+      image_focal_points: finalFocals,
+      category: primaryCat,
+      categories: edit.categories.length > 0 ? edit.categories : [primaryCat],
+      subcategory: edit.subcategories.length > 0 ? edit.subcategories.join(', ') : prod.subcategory,
+      fabric_or_material:
+        edit.fabrics.length > 0 ? edit.fabrics.join(', ') : prod.fabric_or_material,
+      available_sizes: edit.sizes.length > 0 ? edit.sizes : prod.available_sizes,
+      available_colors: edit.colors.length > 0 ? edit.colors : prod.available_colors,
+      show_color: edit.show_color,
+      show_size: edit.show_size,
       price: Number(edit.price),
       compare_at_price: edit.compare_at_price.trim() ? Number(edit.compare_at_price) : null,
       stock: Number(edit.stock),
-      fabric_or_material: edit.fabric,
-      available_sizes: parsedSizes.length ? parsedSizes : prod.available_sizes,
-      available_colors: parsedColors.length ? parsedColors : prod.available_colors,
       promo_badge: edit.promo_badge.trim(),
     });
     await Promise.all([loadAllAdminData(), onCatalogChanged()]);
-    showToast(`Saved changes for ${prod.name}.`);
+    showToast(`Saved changes for ${edit.name || prod.name}.`);
   };
 
   const handleToggleProductActive = async (prod: Product) => {
@@ -446,11 +684,49 @@ export function AdminDashboard({
     showToast(`${prod.name} customization ${!prod.is_customizable ? 'enabled' : 'disabled'}.`);
   };
 
+  const handleToggleProductShowColor = async (prod: Product) => {
+    const nextVal = prod.show_color === false;
+    await api.updateProduct(prod.id, { show_color: nextVal });
+    await Promise.all([loadAllAdminData(), onCatalogChanged()]);
+    showToast(`${prod.name} colour selector ${nextVal ? 'shown' : 'hidden'} on storefront.`);
+  };
+
+  const handleToggleProductShowSize = async (prod: Product) => {
+    const nextVal = prod.show_size === false;
+    await api.updateProduct(prod.id, { show_size: nextVal });
+    await Promise.all([loadAllAdminData(), onCatalogChanged()]);
+    showToast(`${prod.name} size selector ${nextVal ? 'shown' : 'hidden'} on storefront.`);
+  };
+
   const handleSaveFrontpageConfig = async (nextCfg: FrontpageConfig) => {
     const res = await api.saveFrontpageConfig(nextCfg);
     setFrontpageConfig(res.config);
     await onFrontpageConfigChanged();
-    showToast('Frontpage title and featured display mode updated.');
+    showToast('Frontpage headings, tab images, and display mode updated.');
+  };
+
+  const updateCategoryTab = (tabId: CatalogTab, patch: Partial<CategoryTabItem>) => {
+    setFrontpageConfig((prev) => {
+      const baseTabs = prev.categoryTabs?.length ? prev.categoryTabs : DEFAULT_CATEGORY_TABS;
+      return {
+        ...prev,
+        categoryTabs: baseTabs.map((t) => (t.id === tabId ? { ...t, ...patch } : t)),
+      };
+    });
+  };
+
+  const handleTabImageUpload = async (tabId: CatalogTab, e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      updateCategoryTab(tabId, { image_url: dataUrl });
+      showToast('Tab image ready — click "Save Tab Images & Settings" to publish.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to process image.');
+    } finally {
+      e.target.value = '';
+    }
   };
 
   const handleSaveFrontpageProducts = async () => {
@@ -503,10 +779,91 @@ export function AdminDashboard({
   };
 
   const handleSaveCustomConfig = async (nextConfig: CustomizationConfig) => {
-    const res = await api.saveCustomizationConfig(nextConfig);
-    setCustomConfig(res.config);
-    await onCustomizationConfigChanged();
-    showToast('Customization techniques, placements, colours, and fabrics saved.');
+    try {
+      const cleaned: CustomizationConfig = {
+        ...nextConfig,
+        placements: nextConfig.placements.map((p) => p.trim()).filter(Boolean),
+        fabrics: nextConfig.fabrics.map((f) => f.trim()).filter(Boolean),
+        colors: nextConfig.colors
+          .map((c) => ({
+            name: c.name.trim(),
+            hex: /^#[0-9a-fA-F]{6}$/.test(c.hex.trim()) ? c.hex.trim() : '#006D77',
+          }))
+          .filter((c) => c.name.length > 0),
+        categories: (nextConfig.categories || [])
+          .filter((c) => c.label.trim().length > 0)
+          .map((c) => ({
+            slug:
+              c.slug.trim() ||
+              c.label
+                .trim()
+                .toLowerCase()
+                .replace(/[^a-z0-9-]+/g, '-')
+                .replace(/(^-|-$)/g, '') ||
+              `cat-${Date.now()}`,
+            label: c.label.trim(),
+            image_url: c.image_url?.trim() || '/src/assets/images/hero_kora_zari_1795444899389.jpg',
+          })),
+        subcategories: (nextConfig.subcategories || []).map((s) => s.trim()).filter(Boolean),
+        sizes: (nextConfig.sizes || []).map((s) => s.trim()).filter(Boolean),
+      };
+      const res = await api.saveCustomizationConfig(cleaned);
+      setCustomConfig(res.config);
+      const fpRes = await api.getFrontpageConfig();
+      setFrontpageConfig(fpRes.config);
+      await Promise.all([onCustomizationConfigChanged(), onFrontpageConfigChanged()]);
+      showToast('Categories, subcategories, customization options, fabrics, sizes & colours saved.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to save settings.');
+    }
+  };
+
+  const handleAddTaxonomyOption = async (
+    kind: 'category' | 'subcategory' | 'fabric' | 'size' | 'color',
+    rawValue: string
+  ) => {
+    if (!customConfig) return;
+    const clean = rawValue.trim();
+    if (!clean) return;
+    if (kind === 'category') {
+      const slug =
+        clean
+          .toLowerCase()
+          .replace(/[^a-z0-9-]+/g, '-')
+          .replace(/(^-|-$)/g, '') || `cat-${Date.now()}`;
+      if (customConfig.categories.some((c) => c.slug === slug)) return;
+      await handleSaveCustomConfig({
+        ...customConfig,
+        categories: [
+          ...customConfig.categories,
+          { slug, label: clean, image_url: '/src/assets/images/hero_kora_zari_1795444899389.jpg' },
+        ],
+      });
+    } else if (kind === 'subcategory') {
+      if (customConfig.subcategories.includes(clean)) return;
+      await handleSaveCustomConfig({
+        ...customConfig,
+        subcategories: [...customConfig.subcategories, clean],
+      });
+    } else if (kind === 'fabric') {
+      if (customConfig.fabrics.includes(clean)) return;
+      await handleSaveCustomConfig({
+        ...customConfig,
+        fabrics: [...customConfig.fabrics, clean],
+      });
+    } else if (kind === 'size') {
+      if (customConfig.sizes.includes(clean)) return;
+      await handleSaveCustomConfig({
+        ...customConfig,
+        sizes: [...customConfig.sizes, clean],
+      });
+    } else if (kind === 'color') {
+      if (customConfig.colors.some((c) => c.name.toLowerCase() === clean.toLowerCase())) return;
+      await handleSaveCustomConfig({
+        ...customConfig,
+        colors: [...customConfig.colors, { name: clean, hex: '#006D77' }],
+      });
+    }
   };
 
   const handleCreateCityRate = async (e: FormEvent) => {
@@ -572,7 +929,7 @@ export function AdminDashboard({
         >
           <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#EDF6F9]">
             <div>
-              <p className="text-xs font-medium text-[#006D77]">Kora &amp; Zari</p>
+              <p className="text-xs font-medium text-[#006D77]">Vastrotam</p>
               <p className="text-base font-semibold text-[#0F292E]" style={{ fontFamily: 'var(--font-display)' }}>
                 Admin Menu
               </p>
@@ -847,6 +1204,96 @@ export function AdminDashboard({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-semibold text-[#0F292E]">
+                  Square Category Tab Images
+                </h2>
+                <p className="text-xs text-[#466369]">
+                  Customize the cover photo and title shown on the 4 square collection tabs (All Collections, Sarees, Customization, Jewellery).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleSaveFrontpageConfig(frontpageConfig)}
+                className="px-4 py-2 min-h-[40px] rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
+              >
+                Save Tab Images &amp; Settings
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {(frontpageConfig.categoryTabs?.length ? frontpageConfig.categoryTabs : DEFAULT_CATEGORY_TABS).map((tab) => (
+                <div
+                  key={tab.id}
+                  className="p-3.5 rounded-xl bg-[#EDF6F9] border border-[#D2E4E8] space-y-3 flex flex-col"
+                >
+                  <div className="relative aspect-square max-h-40 w-full rounded-xl overflow-hidden border border-[#D2E4E8] bg-white">
+                    <img
+                      src={tab.image_url}
+                      alt={tab.label}
+                      className="w-full h-full object-cover object-center"
+                    />
+                    <div className="absolute inset-x-0 bottom-0 p-2.5 bg-gradient-to-t from-[#0F292E]/85 to-transparent">
+                      <p className="text-xs font-semibold text-white truncate">{tab.label}</p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#466369] mb-1">Tab Label</label>
+                    <input
+                      type="text"
+                      value={tab.label}
+                      onChange={(e) => updateCategoryTab(tab.id, { label: e.target.value })}
+                      className="w-full px-2.5 py-2 rounded-lg bg-white border border-[#D2E4E8] text-xs font-medium"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#466369] mb-1">Image URL</label>
+                    <input
+                      type="text"
+                      value={tab.image_url.startsWith('data:') ? '' : tab.image_url}
+                      onChange={(e) => updateCategoryTab(tab.id, { image_url: e.target.value })}
+                      placeholder={tab.image_url.startsWith('data:') ? 'Custom uploaded image' : 'https://... or /src/...'}
+                      className="w-full px-2.5 py-2 rounded-lg bg-white border border-[#D2E4E8] text-xs font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#466369] mb-1">Quick Atelier Preset</label>
+                    <select
+                      value={TAB_IMAGE_PRESETS.some((p) => p.url === tab.image_url) ? tab.image_url : ''}
+                      onChange={(e) => {
+                        if (e.target.value) updateCategoryTab(tab.id, { image_url: e.target.value });
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg bg-white border border-[#D2E4E8] text-xs"
+                    >
+                      <option value="">Select preset image...</option>
+                      {TAB_IMAGE_PRESETS.map((preset) => (
+                        <option key={preset.url} value={preset.url}>
+                          {preset.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <label className="mt-auto inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[38px] rounded-lg bg-white border border-[#D2E4E8] text-xs font-semibold text-[#006D77] hover:bg-[#FFDDD2]/40 cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Upload Photo</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => handleTabImageUpload(tab.id, e)}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="bg-white rounded-xl border border-[#D2E4E8] p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-[#0F292E]">
                   Featured Product Selection &amp; Sale / Discount Bubbles
                 </h2>
                 <p className="text-xs text-[#466369]">
@@ -897,11 +1344,15 @@ export function AdminDashboard({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
-                          <img
-                            src={prod.image_url}
-                            alt={prod.name}
-                            className="w-12 h-12 rounded-lg object-cover border border-[#D2E4E8] shrink-0"
-                          />
+                          <div className="w-12 h-12 rounded-lg overflow-hidden border border-[#D2E4E8] shrink-0">
+                            <img
+                              src={prod.image_url}
+                              alt={prod.name}
+                              referrerPolicy="no-referrer"
+                              style={getImageFocalStyle(prod.image_focal_point)}
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
                           <div className="min-w-0">
                             <div className="flex items-center flex-wrap gap-2">
                               <p className="text-sm font-semibold text-[#0F292E] truncate">{prod.name}</p>
@@ -1119,10 +1570,11 @@ export function AdminDashboard({
                     <p className="mt-1 text-xs text-[#466369]">
                       {ord.items
                         .map((i) => {
+                          const meta = [i.size, i.color, `×${i.quantity}`].filter(Boolean).join(', ');
                           const custTag = i.customization
                             ? ` [${i.customization.technique || 'Custom'} · ${i.customization.placement}]`
                             : '';
-                          return `${i.name} (${i.size}, ${i.color} ×${i.quantity})${custTag}`;
+                          return `${i.name} (${meta})${custTag}`;
                         })
                         .join(' · ')}
                     </p>
@@ -1185,106 +1637,463 @@ export function AdminDashboard({
         </div>
       )}
 
-      {/* TAB 3: INVENTORY MANAGEMENT (EDITABLE SIZE, FABRIC, COLOURS, PRICE, STOCK) */}
+      {/* TAB 3: INVENTORY MANAGEMENT (MULTI-IMAGE UPLOAD/LINK & DRAG ORDER, HIDE/SHOW SIZE & COLOUR, TAXONOMY & MULTI-SELECT) */}
       {activeTab === 'inventory' && (
         <div className="space-y-6">
+          {/* Collapsible Taxonomy Manager: Edit Categories, Subcategories, Fabrics, Sizes, Colours */}
+          {customConfig && (
+            <section className="bg-white rounded-xl border border-[#D2E4E8] p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-lg bg-[#EDF6F9] border border-[#D2E4E8] flex items-center justify-center text-[#006D77]">
+                    <Tag className="w-4 h-4" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm sm:text-base font-semibold text-[#0F292E]">
+                      Categories, Subcategories, Fabrics, Sizes &amp; Colours
+                    </h2>
+                    <p className="text-xs text-[#466369]">
+                      Add or edit global options used in all multi-select dropdowns and storefront tabs.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {showTaxonomyManager && (
+                    <button
+                      type="button"
+                      onClick={() => handleSaveCustomConfig(customConfig)}
+                      className="px-3.5 py-2 min-h-[38px] rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
+                    >
+                      Save All Options
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowTaxonomyManager((v) => !v)}
+                    className="px-3.5 py-2 min-h-[38px] rounded-lg bg-[#EDF6F9] border border-[#D2E4E8] text-xs font-semibold text-[#006D77] hover:bg-[#dfeff4] cursor-pointer"
+                  >
+                    {showTaxonomyManager ? 'Hide Editor' : 'Add / Edit Options'}
+                  </button>
+                </div>
+              </div>
+
+              {showTaxonomyManager && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-3 border-t border-[#EDF6F9]">
+                  {/* Editable Categories */}
+                  <div className="p-4 rounded-xl bg-[#EDF6F9] border border-[#D2E4E8] space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs sm:text-sm font-semibold text-[#0F292E]">
+                        Categories ({customConfig.categories.length})
+                      </h3>
+                      <span className="text-[11px] text-[#466369]">Synced with Storefront Tabs</span>
+                    </div>
+                    <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                      {customConfig.categories.map((cat, idx) => (
+                        <div key={cat.slug} className="flex items-center gap-2">
+                          <img
+                            src={cat.image_url || '/src/assets/images/hero_kora_zari_1795444899389.jpg'}
+                            alt={cat.label}
+                            className="w-8 h-8 rounded-lg object-cover border border-[#D2E4E8] shrink-0 bg-white"
+                          />
+                          <input
+                            type="text"
+                            value={cat.label}
+                            onChange={(e) => {
+                              const next = [...customConfig.categories];
+                              next[idx] = { ...cat, label: e.target.value };
+                              setCustomConfig({ ...customConfig, categories: next });
+                            }}
+                            placeholder="Category Name"
+                            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white border border-[#D2E4E8] text-xs font-medium"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (customConfig.categories.length <= 1) {
+                                showToast('Keep at least one category.');
+                                return;
+                              }
+                              const next = customConfig.categories.filter((_, i) => i !== idx);
+                              handleSaveCustomConfig({ ...customConfig, categories: next });
+                            }}
+                            aria-label={`Delete category ${cat.label}`}
+                            className="p-1.5 text-[#466369] hover:text-red-700 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-2 border-t border-[#D2E4E8]">
+                      <input
+                        type="text"
+                        value={newCategoryLabel}
+                        onChange={(e) => setNewCategoryLabel(e.target.value)}
+                        placeholder="New Category (e.g. Dupattas)"
+                        className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg bg-white border border-[#D2E4E8] text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={newCategoryImage}
+                        onChange={(e) => setNewCategoryImage(e.target.value)}
+                        placeholder="Tab Image URL (optional)"
+                        className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg bg-white border border-[#D2E4E8] text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const label = newCategoryLabel.trim();
+                          if (!label) return;
+                          const slug =
+                            label
+                              .toLowerCase()
+                              .replace(/[^a-z0-9-]+/g, '-')
+                              .replace(/(^-|-$)/g, '') || `cat-${Date.now()}`;
+                          if (customConfig.categories.some((c) => c.slug === slug)) {
+                            showToast('Category already exists.');
+                            return;
+                          }
+                          const next: CategoryDefinition[] = [
+                            ...customConfig.categories,
+                            {
+                              slug,
+                              label,
+                              image_url:
+                                newCategoryImage.trim() ||
+                                '/src/assets/images/hero_kora_zari_1795444899389.jpg',
+                            },
+                          ];
+                          setNewCategoryLabel('');
+                          setNewCategoryImage('');
+                          handleSaveCustomConfig({ ...customConfig, categories: next });
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
+                      >
+                        + Add Category
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Editable Subcategories */}
+                  <div className="p-4 rounded-xl bg-[#EDF6F9] border border-[#D2E4E8] space-y-3">
+                    <h3 className="text-xs sm:text-sm font-semibold text-[#0F292E]">
+                      Subcategories ({customConfig.subcategories.length})
+                    </h3>
+                    <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                      {customConfig.subcategories.map((sub, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={sub}
+                            onChange={(e) => {
+                              const next = [...customConfig.subcategories];
+                              next[idx] = e.target.value;
+                              setCustomConfig({ ...customConfig, subcategories: next });
+                            }}
+                            className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#D2E4E8] text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = customConfig.subcategories.filter((_, i) => i !== idx);
+                              handleSaveCustomConfig({ ...customConfig, subcategories: next });
+                            }}
+                            aria-label={`Delete subcategory ${sub}`}
+                            className="p-1.5 text-[#466369] hover:text-red-700 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex gap-2 pt-2 border-t border-[#D2E4E8]">
+                      <input
+                        type="text"
+                        value={newSubcategoryInput}
+                        onChange={(e) => setNewSubcategoryInput(e.target.value)}
+                        placeholder="Add subcategory (e.g. Oversized Hoodies)"
+                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#D2E4E8] text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newSubcategoryInput.trim()) return;
+                          const val = newSubcategoryInput.trim();
+                          setNewSubcategoryInput('');
+                          handleAddTaxonomyOption('subcategory', val);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
+                      >
+                        + Add
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Editable Sizes */}
+                  <div className="p-4 rounded-xl bg-[#EDF6F9] border border-[#D2E4E8] space-y-3">
+                    <h3 className="text-xs sm:text-sm font-semibold text-[#0F292E]">
+                      Sizes ({customConfig.sizes.length})
+                    </h3>
+                    <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                      {customConfig.sizes.map((sz, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={sz}
+                            onChange={(e) => {
+                              const next = [...customConfig.sizes];
+                              next[idx] = e.target.value;
+                              setCustomConfig({ ...customConfig, sizes: next });
+                            }}
+                            className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#D2E4E8] text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = customConfig.sizes.filter((_, i) => i !== idx);
+                              handleSaveCustomConfig({ ...customConfig, sizes: next });
+                            }}
+                            aria-label={`Delete size ${sz}`}
+                            className="p-1.5 text-[#466369] hover:text-red-700 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex gap-2 pt-2 border-t border-[#D2E4E8]">
+                      <input
+                        type="text"
+                        value={newSizeInput}
+                        onChange={(e) => setNewSizeInput(e.target.value)}
+                        placeholder="Add size (e.g. 4XL or 2.10)"
+                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#D2E4E8] text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newSizeInput.trim()) return;
+                          const val = newSizeInput.trim();
+                          setNewSizeInput('');
+                          handleAddTaxonomyOption('size', val);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
+                      >
+                        + Add
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Editable Fabrics / Materials */}
+                  <div className="p-4 rounded-xl bg-[#EDF6F9] border border-[#D2E4E8] space-y-3">
+                    <h3 className="text-xs sm:text-sm font-semibold text-[#0F292E]">
+                      Fabrics / Materials ({customConfig.fabrics.length})
+                    </h3>
+                    <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                      {customConfig.fabrics.map((fab, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={fab}
+                            onChange={(e) => {
+                              const next = [...customConfig.fabrics];
+                              next[idx] = e.target.value;
+                              setCustomConfig({ ...customConfig, fabrics: next });
+                            }}
+                            className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#D2E4E8] text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = customConfig.fabrics.filter((_, i) => i !== idx);
+                              handleSaveCustomConfig({ ...customConfig, fabrics: next });
+                            }}
+                            aria-label={`Delete fabric ${fab}`}
+                            className="p-1.5 text-[#466369] hover:text-red-700 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex gap-2 pt-2 border-t border-[#D2E4E8]">
+                      <input
+                        type="text"
+                        value={newFabricPreset}
+                        onChange={(e) => setNewFabricPreset(e.target.value)}
+                        placeholder="Add fabric (e.g. 300 GSM French Terry)"
+                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#D2E4E8] text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newFabricPreset.trim()) return;
+                          const val = newFabricPreset.trim();
+                          setNewFabricPreset('');
+                          handleAddTaxonomyOption('fabric', val);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
+                      >
+                        + Add
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Add New Inventory Item Form */}
           <form onSubmit={handleCreateProduct} className="bg-white rounded-xl border border-[#D2E4E8] p-5 space-y-4">
             <h2 className="text-base font-semibold text-[#0F292E]">Add New Inventory Item</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <input
-                type="text"
-                required
-                value={newProdName}
-                onChange={(e) => setNewProdName(e.target.value)}
-                placeholder="Product Name"
-                className="px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-sm"
+
+            {/* Product Photos: Upload, Paste Link, Reposition Focal Point & Drag to Reorder */}
+            <AdminImageDragManager
+              images={newProdImages}
+              focalPoints={newProdFocalPoints}
+              onChange={(nextImages, nextFocalPoints) => {
+                setNewProdImages(nextImages);
+                setNewProdFocalPoints(nextFocalPoints);
+              }}
+              onUploadFiles={(files) => handleProductImagesUpload('new', files)}
+            />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+              <div>
+                <label className="block text-[11px] font-medium text-[#466369] mb-1">Product Name</label>
+                <input
+                  type="text"
+                  required
+                  value={newProdName}
+                  onChange={(e) => setNewProdName(e.target.value)}
+                  placeholder="Product Name"
+                  className="w-full px-3 py-2 rounded-lg border border-[#D2E4E8] text-xs sm:text-sm"
+                />
+              </div>
+
+              <MultiSelectDropdown
+                label="Categories (Multi-select)"
+                options={categoryDropdownOptions}
+                selected={newProdCategories}
+                onChange={setNewProdCategories}
+                placeholder="Select categories..."
+                allowAdd
+                onAddOption={(val) => handleAddTaxonomyOption('category', val)}
+                addPlaceholder="New category..."
+                minSelected={1}
               />
-              <select
-                value={newProdCategory}
-                onChange={(e) => setNewProdCategory(e.target.value as ProductCategory)}
-                className="px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-sm bg-white"
-              >
-                <option value="sarees">Sarees</option>
-                <option value="customization">Customization</option>
-                <option value="jewellery">Jewellery</option>
-              </select>
-              <input
-                type="text"
-                value={newProdSubcategory}
-                onChange={(e) => setNewProdSubcategory(e.target.value)}
-                placeholder="Subcategory"
-                className="px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-sm"
+
+              <MultiSelectDropdown
+                label="Subcategories (Multi-select)"
+                options={subcategoryDropdownOptions}
+                selected={newProdSubcategories}
+                onChange={setNewProdSubcategories}
+                placeholder="Select subcategories..."
+                allowAdd
+                onAddOption={(val) => handleAddTaxonomyOption('subcategory', val)}
+                addPlaceholder="New subcategory..."
               />
-              <input
-                type="text"
-                list="fabric-preset-options"
-                value={newProdFabric}
-                onChange={(e) => setNewProdFabric(e.target.value)}
-                placeholder="Fabric / Material"
-                className="px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-sm"
+
+              <MultiSelectDropdown
+                label="Fabric / Material (Multi-select)"
+                options={fabricDropdownOptions}
+                selected={newProdFabrics}
+                onChange={setNewProdFabrics}
+                placeholder="Select fabrics..."
+                allowAdd
+                onAddOption={(val) => handleAddTaxonomyOption('fabric', val)}
+                addPlaceholder="New fabric..."
               />
-              <datalist id="fabric-preset-options">
-                {customConfig?.fabrics.map((f) => (
-                  <option key={f} value={f} />
-                ))}
-              </datalist>
-              <input
-                type="number"
-                required
-                min={1}
-                value={newProdPrice}
-                onChange={(e) => setNewProdPrice(e.target.value)}
-                placeholder="Price (INR)"
-                className="px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-sm font-mono"
-              />
-              <input
-                type="number"
-                required
-                min={0}
-                value={newProdStock}
-                onChange={(e) => setNewProdStock(e.target.value)}
-                placeholder="Stock Qty"
-                className="px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-sm font-mono"
-              />
-              <input
-                type="text"
-                value={newProdSizes}
-                onChange={(e) => setNewProdSizes(e.target.value)}
-                placeholder="Sizes (comma-separated: S, M, L, XL)"
-                className="px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-sm"
-              />
-              <input
-                type="text"
-                value={newProdColors}
-                onChange={(e) => setNewProdColors(e.target.value)}
-                placeholder="Colours (comma-separated)"
-                className="px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-sm"
-              />
-              <input
-                type="number"
-                min={0}
-                value={newProdCompareAt}
-                onChange={(e) => setNewProdCompareAt(e.target.value)}
-                placeholder="Original MRP (₹, optional)"
-                className="px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-sm font-mono"
-              />
-              <input
-                type="text"
-                value={newProdBubble}
-                onChange={(e) => setNewProdBubble(e.target.value)}
-                placeholder="Promo Bubble (e.g. Sale, 10% Off)"
-                className="px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-sm"
-              />
-              <select
-                value={newProdTone}
-                onChange={(e) => setNewProdTone(e.target.value as PromoTone)}
-                className="px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-sm bg-white"
-              >
-                <option value="coral">Bubble: Coral Sale</option>
-                <option value="teal">Bubble: Deep Teal</option>
-                <option value="peach">Bubble: Blush Peach</option>
-              </select>
-              <label className="inline-flex items-center gap-2 px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-xs text-[#0F292E] cursor-pointer">
+
+              <div className={newProdShowSize ? '' : 'opacity-55'}>
+                <MultiSelectDropdown
+                  label={newProdShowSize ? 'Sizes (Multi-select)' : 'Sizes (Hidden on storefront)'}
+                  options={sizeDropdownOptions}
+                  selected={newProdSizesList}
+                  onChange={setNewProdSizesList}
+                  placeholder="Select sizes..."
+                  allowAdd
+                  onAddOption={(val) => handleAddTaxonomyOption('size', val)}
+                  addPlaceholder="New size..."
+                />
+              </div>
+
+              <div className={newProdShowColor ? '' : 'opacity-55'}>
+                <MultiSelectDropdown
+                  label={newProdShowColor ? 'Colours (Multi-select)' : 'Colours (Hidden on storefront)'}
+                  options={colorDropdownOptions}
+                  selected={newProdColorsList}
+                  onChange={setNewProdColorsList}
+                  placeholder="Select colours..."
+                  allowAdd
+                  onAddOption={(val) => handleAddTaxonomyOption('color', val)}
+                  addPlaceholder="New colour..."
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-[#466369] mb-1">Price (INR)</label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  value={newProdPrice}
+                  onChange={(e) => setNewProdPrice(e.target.value)}
+                  placeholder="Price (₹)"
+                  className="w-full px-3 py-2 rounded-lg border border-[#D2E4E8] text-xs sm:text-sm font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-[#466369] mb-1">Stock Qty</label>
+                <input
+                  type="number"
+                  required
+                  min={0}
+                  value={newProdStock}
+                  onChange={(e) => setNewProdStock(e.target.value)}
+                  placeholder="Stock Qty"
+                  className="w-full px-3 py-2 rounded-lg border border-[#D2E4E8] text-xs sm:text-sm font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-[#466369] mb-1">Original MRP (₹)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={newProdCompareAt}
+                  onChange={(e) => setNewProdCompareAt(e.target.value)}
+                  placeholder="Optional"
+                  className="w-full px-3 py-2 rounded-lg border border-[#D2E4E8] text-xs sm:text-sm font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-[#466369] mb-1">Promo Bubble</label>
+                <input
+                  type="text"
+                  value={newProdBubble}
+                  onChange={(e) => setNewProdBubble(e.target.value)}
+                  placeholder="Sale / 10% Off"
+                  className="w-full px-3 py-2 rounded-lg border border-[#D2E4E8] text-xs sm:text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-[#466369] mb-1">Bubble Style</label>
+                <select
+                  value={newProdTone}
+                  onChange={(e) => setNewProdTone(e.target.value as PromoTone)}
+                  className="w-full px-3 py-2 rounded-lg border border-[#D2E4E8] text-xs sm:text-sm bg-white"
+                >
+                  <option value="coral">Coral Sale</option>
+                  <option value="teal">Deep Teal</option>
+                  <option value="peach">Blush Peach</option>
+                </select>
+              </div>
+
+              <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-[#D2E4E8] text-xs text-[#0F292E] cursor-pointer min-h-[38px]">
                 <input
                   type="checkbox"
                   checked={newProdFeatured}
@@ -1293,6 +2102,7 @@ export function AdminDashboard({
                 />
                 <span>Feature on Frontpage</span>
               </label>
+
               <input
                 type="text"
                 value={newProdDesc}
@@ -1303,15 +2113,38 @@ export function AdminDashboard({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <label className="inline-flex items-center gap-2 text-xs text-[#0F292E] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={newProdCustomizable}
-                  onChange={(e) => setNewProdCustomizable(e.target.checked)}
-                  className="w-4 h-4 accent-[#006D77]"
-                />
-                <span>Enable Customization tabs (DTG, Puff Print, Embroidery, Glitter, Metallic) on product page</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="inline-flex items-center gap-2 text-xs text-[#0F292E] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newProdCustomizable}
+                    onChange={(e) => setNewProdCustomizable(e.target.checked)}
+                    className="w-4 h-4 accent-[#006D77]"
+                  />
+                  <span>Enable Customization</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 text-xs text-[#0F292E] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newProdShowColor}
+                    onChange={(e) => setNewProdShowColor(e.target.checked)}
+                    className="w-4 h-4 accent-[#006D77]"
+                  />
+                  <span>Show Colour on Product Page</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 text-xs text-[#0F292E] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newProdShowSize}
+                    onChange={(e) => setNewProdShowSize(e.target.checked)}
+                    className="w-4 h-4 accent-[#006D77]"
+                  />
+                  <span>Show Size on Product Page</span>
+                </label>
+              </div>
+
               <button
                 type="submit"
                 className="inline-flex items-center gap-1.5 px-5 py-2.5 min-h-[40px] rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
@@ -1322,165 +2155,319 @@ export function AdminDashboard({
             </div>
           </form>
 
-          <div className="space-y-3">
-            {products.map((prod) => (
-              <div key={prod.id} className="bg-white rounded-xl border border-[#D2E4E8] p-4 sm:p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-medium text-[#006D77]">
-                      {prod.category === 'customization' ? 'Customization' : prod.category} · {prod.subcategory}
-                    </p>
-                    <h3 className="text-sm sm:text-base font-semibold text-[#0F292E]">{prod.name}</h3>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleProductCustomizable(prod)}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer border ${
-                        prod.is_customizable
-                          ? 'bg-[#EDF6F9] text-[#006D77] border-[#83C5BE]'
-                          : 'bg-white text-[#466369] border-[#D2E4E8]'
-                      }`}
-                    >
-                      {prod.is_customizable ? 'Customizable' : 'Standard'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleProductActive(prod)}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
-                        prod.active ? 'bg-[#EDF6F9] text-[#006D77]' : 'bg-[#FFDDD2] text-[#0F292E]'
-                      }`}
-                    >
-                      {prod.active ? 'Active' : 'Hidden'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await api.deleteProduct(prod.id);
-                        await Promise.all([loadAllAdminData(), onCatalogChanged()]);
-                      }}
-                      aria-label={`Delete ${prod.name}`}
-                      className="p-2 text-[#466369] hover:text-red-700 cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
+          {/* Existing Inventory Rows */}
+          <div className="space-y-4">
+            {products.map((prod) => {
+              const edit = prodEdits[prod.id];
+              const currentImages =
+                edit?.images && edit.images.length > 0
+                  ? edit.images
+                  : prod.images && prod.images.length > 0
+                    ? prod.images
+                    : [prod.image_url];
+              const currentFocalPoints =
+                edit?.focal_points && edit.focal_points.length > 0
+                  ? edit.focal_points
+                  : prod.image_focal_points && prod.image_focal_points.length > 0
+                    ? prod.image_focal_points
+                    : [prod.image_focal_point || DEFAULT_FOCAL_POINT];
+              const displayImage = currentImages[0] || prod.image_url;
+              const currentCategories = edit?.categories || prod.categories || [prod.category];
+              const isColorShown = edit ? edit.show_color : prod.show_color !== false;
+              const isSizeShown = edit ? edit.show_size : prod.show_size !== false;
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
-                  <div className="lg:col-span-1">
-                    <label className="block text-[11px] font-medium text-[#466369] mb-1">Price (₹)</label>
-                    <input
-                      type="number"
-                      value={prodEdits[prod.id]?.price ?? String(prod.price)}
-                      onChange={(e) =>
+              return (
+                <div key={prod.id} className="bg-white rounded-xl border border-[#D2E4E8] p-4 sm:p-5 space-y-4">
+                  {/* Top Header + Name + Storefront Visibility Toggles */}
+                  <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+                    <div className="flex items-start gap-3.5 flex-1 min-w-0">
+                      <div className="w-16 h-16 rounded-xl overflow-hidden border border-[#D2E4E8] bg-[#EDF6F9] shrink-0">
+                        <img
+                          src={displayImage}
+                          alt={edit?.name || prod.name}
+                          referrerPolicy="no-referrer"
+                          style={getImageFocalStyle(currentFocalPoints[0])}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+
+                      <div className="flex-1 min-w-0 space-y-2">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-[#006D77]">
+                          <span>
+                            {currentCategories
+                              .map((slug) => categoryLabelBySlug[slug] || slug)
+                              .join(', ')}
+                          </span>
+                          <span>·</span>
+                          <span className="text-[#466369] truncate">
+                            {edit?.subcategories.join(', ') || prod.subcategory}
+                          </span>
+                          <span>·</span>
+                          <span className="text-[#466369]">
+                            {currentImages.length} photo{currentImages.length > 1 ? 's' : ''}
+                          </span>
+                        </div>
+
+                        <input
+                          type="text"
+                          value={edit?.name ?? prod.name}
+                          onChange={(e) =>
+                            setProdEdits((prev) => ({
+                              ...prev,
+                              [prod.id]: { ...prev[prod.id], name: e.target.value },
+                            }))
+                          }
+                          aria-label={`Product name for ${prod.name}`}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#D2E4E8] text-xs sm:text-sm font-semibold text-[#0F292E]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleProductShowColor(prod)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer border whitespace-nowrap ${
+                          isColorShown
+                            ? 'bg-[#EDF6F9] text-[#006D77] border-[#83C5BE]'
+                            : 'bg-[#FFDDD2]/60 text-[#0F292E] border-[#E29578]'
+                        }`}
+                      >
+                        {isColorShown ? 'Colour: Shown' : 'Colour: Hidden'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleProductShowSize(prod)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer border whitespace-nowrap ${
+                          isSizeShown
+                            ? 'bg-[#EDF6F9] text-[#006D77] border-[#83C5BE]'
+                            : 'bg-[#FFDDD2]/60 text-[#0F292E] border-[#E29578]'
+                        }`}
+                      >
+                        {isSizeShown ? 'Size: Shown' : 'Size: Hidden'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleProductCustomizable(prod)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer border whitespace-nowrap ${
+                          prod.is_customizable
+                            ? 'bg-[#EDF6F9] text-[#006D77] border-[#83C5BE]'
+                            : 'bg-white text-[#466369] border-[#D2E4E8]'
+                        }`}
+                      >
+                        {prod.is_customizable ? 'Customizable' : 'Standard'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleProductActive(prod)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap ${
+                          prod.active ? 'bg-[#EDF6F9] text-[#006D77]' : 'bg-[#FFDDD2] text-[#0F292E]'
+                        }`}
+                      >
+                        {prod.active ? 'Active' : 'Hidden'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.deleteProduct(prod.id);
+                          await Promise.all([loadAllAdminData(), onCatalogChanged()]);
+                        }}
+                        aria-label={`Delete ${prod.name}`}
+                        className="p-2 text-[#466369] hover:text-red-700 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Draggable Product Photos & Focal Point Reposition Manager */}
+                  <AdminImageDragManager
+                    images={currentImages}
+                    focalPoints={currentFocalPoints}
+                    onChange={(nextImages, nextFocalPoints) =>
+                      setProdEdits((prev) => ({
+                        ...prev,
+                        [prod.id]: {
+                          ...prev[prod.id],
+                          images: nextImages,
+                          focal_points: nextFocalPoints,
+                        },
+                      }))
+                    }
+                    onUploadFiles={(files) => handleProductImagesUpload(prod.id, files)}
+                    compact
+                  />
+
+                  {/* Multi-Select Dropdowns for Category, Subcategory, Fabric/Material, Size, Colour */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+                    <MultiSelectDropdown
+                      label="Categories"
+                      options={categoryDropdownOptions}
+                      selected={edit?.categories ?? [prod.category]}
+                      onChange={(next) =>
                         setProdEdits((prev) => ({
                           ...prev,
-                          [prod.id]: { ...prev[prod.id], price: e.target.value },
+                          [prod.id]: { ...prev[prod.id], categories: next },
                         }))
                       }
-                      className="w-full px-2.5 py-2 rounded-lg border border-[#D2E4E8] font-mono tabular-nums text-xs"
+                      allowAdd
+                      onAddOption={(val) => handleAddTaxonomyOption('category', val)}
+                      addPlaceholder="Add category..."
+                      minSelected={1}
                     />
-                  </div>
-                  <div className="lg:col-span-2">
-                    <label className="block text-[11px] font-medium text-[#466369] mb-1">MRP (₹)</label>
-                    <input
-                      type="number"
-                      value={prodEdits[prod.id]?.compare_at_price ?? ''}
-                      placeholder="Optional"
-                      onChange={(e) =>
+
+                    <MultiSelectDropdown
+                      label="Subcategories"
+                      options={subcategoryDropdownOptions}
+                      selected={edit?.subcategories ?? (prod.subcategory ? [prod.subcategory] : [])}
+                      onChange={(next) =>
                         setProdEdits((prev) => ({
                           ...prev,
-                          [prod.id]: { ...prev[prod.id], compare_at_price: e.target.value },
+                          [prod.id]: { ...prev[prod.id], subcategories: next },
                         }))
                       }
-                      className="w-full px-2.5 py-2 rounded-lg border border-[#D2E4E8] font-mono tabular-nums text-xs"
+                      allowAdd
+                      onAddOption={(val) => handleAddTaxonomyOption('subcategory', val)}
+                      addPlaceholder="Add subcategory..."
                     />
-                  </div>
-                  <div className="lg:col-span-1">
-                    <label className="block text-[11px] font-medium text-[#466369] mb-1">Stock</label>
-                    <input
-                      type="number"
-                      value={prodEdits[prod.id]?.stock ?? String(prod.stock)}
-                      onChange={(e) =>
+
+                    <MultiSelectDropdown
+                      label="Fabric / Material"
+                      options={fabricDropdownOptions}
+                      selected={edit?.fabrics ?? (prod.fabric_or_material ? [prod.fabric_or_material] : [])}
+                      onChange={(next) =>
                         setProdEdits((prev) => ({
                           ...prev,
-                          [prod.id]: { ...prev[prod.id], stock: e.target.value },
+                          [prod.id]: { ...prev[prod.id], fabrics: next },
                         }))
                       }
-                      className="w-full px-2.5 py-2 rounded-lg border border-[#D2E4E8] font-mono tabular-nums text-xs"
+                      allowAdd
+                      onAddOption={(val) => handleAddTaxonomyOption('fabric', val)}
+                      addPlaceholder="Add fabric..."
                     />
+
+                    <div className={isSizeShown ? '' : 'opacity-55'}>
+                      <MultiSelectDropdown
+                        label={isSizeShown ? 'Sizes' : 'Sizes (Hidden)'}
+                        options={sizeDropdownOptions}
+                        selected={edit?.sizes ?? prod.available_sizes}
+                        onChange={(next) =>
+                          setProdEdits((prev) => ({
+                            ...prev,
+                            [prod.id]: { ...prev[prod.id], sizes: next },
+                          }))
+                        }
+                        allowAdd
+                        onAddOption={(val) => handleAddTaxonomyOption('size', val)}
+                        addPlaceholder="Add size..."
+                      />
+                    </div>
+
+                    <div className={isColorShown ? '' : 'opacity-55'}>
+                      <MultiSelectDropdown
+                        label={isColorShown ? 'Colours' : 'Colours (Hidden)'}
+                        options={colorDropdownOptions}
+                        selected={edit?.colors ?? prod.available_colors}
+                        onChange={(next) =>
+                          setProdEdits((prev) => ({
+                            ...prev,
+                            [prod.id]: { ...prev[prod.id], colors: next },
+                          }))
+                        }
+                        allowAdd
+                        onAddOption={(val) => handleAddTaxonomyOption('color', val)}
+                        addPlaceholder="Add colour..."
+                      />
+                    </div>
                   </div>
-                  <div className="lg:col-span-2">
-                    <label className="block text-[11px] font-medium text-[#466369] mb-1">Bubble</label>
-                    <input
-                      type="text"
-                      value={prodEdits[prod.id]?.promo_badge ?? prod.promo_badge}
-                      placeholder="Sale / 10% Off"
-                      onChange={(e) =>
-                        setProdEdits((prev) => ({
-                          ...prev,
-                          [prod.id]: { ...prev[prod.id], promo_badge: e.target.value },
-                        }))
-                      }
-                      className="w-full px-2.5 py-2 rounded-lg border border-[#D2E4E8] text-xs"
-                    />
-                  </div>
-                  <div className="lg:col-span-2">
-                    <label className="block text-[11px] font-medium text-[#466369] mb-1">Fabric / Material</label>
-                    <input
-                      type="text"
-                      list="fabric-preset-options"
-                      value={prodEdits[prod.id]?.fabric ?? prod.fabric_or_material}
-                      onChange={(e) =>
-                        setProdEdits((prev) => ({
-                          ...prev,
-                          [prod.id]: { ...prev[prod.id], fabric: e.target.value },
-                        }))
-                      }
-                      className="w-full px-2.5 py-2 rounded-lg border border-[#D2E4E8] text-xs"
-                    />
-                  </div>
-                  <div className="lg:col-span-2">
-                    <label className="block text-[11px] font-medium text-[#466369] mb-1">Sizes</label>
-                    <input
-                      type="text"
-                      value={prodEdits[prod.id]?.sizes ?? prod.available_sizes.join(', ')}
-                      onChange={(e) =>
-                        setProdEdits((prev) => ({
-                          ...prev,
-                          [prod.id]: { ...prev[prod.id], sizes: e.target.value },
-                        }))
-                      }
-                      className="w-full px-2.5 py-2 rounded-lg border border-[#D2E4E8] text-xs"
-                    />
-                  </div>
-                  <div className="lg:col-span-1">
-                    <label className="block text-[11px] font-medium text-[#466369] mb-1">Colours</label>
-                    <input
-                      type="text"
-                      value={prodEdits[prod.id]?.colors ?? prod.available_colors.join(', ')}
-                      onChange={(e) =>
-                        setProdEdits((prev) => ({
-                          ...prev,
-                          [prod.id]: { ...prev[prod.id], colors: e.target.value },
-                        }))
-                      }
-                      className="w-full px-2.5 py-2 rounded-lg border border-[#D2E4E8] text-xs"
-                    />
-                  </div>
-                  <div className="lg:col-span-1">
-                    <button
-                      type="button"
-                      onClick={() => handleSaveProductRow(prod)}
-                      className="w-full px-3 py-2 rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
-                    >
-                      Save
-                    </button>
+
+                  {/* Numeric / Bubble / Description / Save Row */}
+                  <div className="grid grid-cols-2 sm:grid-cols-6 lg:grid-cols-12 gap-3 items-end">
+                    <div className="lg:col-span-2">
+                      <label className="block text-[11px] font-medium text-[#466369] mb-1">Price (₹)</label>
+                      <input
+                        type="number"
+                        value={edit?.price ?? String(prod.price)}
+                        onChange={(e) =>
+                          setProdEdits((prev) => ({
+                            ...prev,
+                            [prod.id]: { ...prev[prod.id], price: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-2 rounded-lg border border-[#D2E4E8] font-mono tabular-nums text-xs"
+                      />
+                    </div>
+                    <div className="lg:col-span-2">
+                      <label className="block text-[11px] font-medium text-[#466369] mb-1">MRP (₹)</label>
+                      <input
+                        type="number"
+                        value={edit?.compare_at_price ?? ''}
+                        placeholder="Optional"
+                        onChange={(e) =>
+                          setProdEdits((prev) => ({
+                            ...prev,
+                            [prod.id]: { ...prev[prod.id], compare_at_price: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-2 rounded-lg border border-[#D2E4E8] font-mono tabular-nums text-xs"
+                      />
+                    </div>
+                    <div className="lg:col-span-1">
+                      <label className="block text-[11px] font-medium text-[#466369] mb-1">Stock</label>
+                      <input
+                        type="number"
+                        value={edit?.stock ?? String(prod.stock)}
+                        onChange={(e) =>
+                          setProdEdits((prev) => ({
+                            ...prev,
+                            [prod.id]: { ...prev[prod.id], stock: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-2 rounded-lg border border-[#D2E4E8] font-mono tabular-nums text-xs"
+                      />
+                    </div>
+                    <div className="lg:col-span-2">
+                      <label className="block text-[11px] font-medium text-[#466369] mb-1">Bubble</label>
+                      <input
+                        type="text"
+                        value={edit?.promo_badge ?? prod.promo_badge}
+                        placeholder="Sale / 10% Off"
+                        onChange={(e) =>
+                          setProdEdits((prev) => ({
+                            ...prev,
+                            [prod.id]: { ...prev[prod.id], promo_badge: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-2 rounded-lg border border-[#D2E4E8] text-xs"
+                      />
+                    </div>
+                    <div className="col-span-2 sm:col-span-4 lg:col-span-3">
+                      <label className="block text-[11px] font-medium text-[#466369] mb-1">Description</label>
+                      <input
+                        type="text"
+                        value={edit?.description ?? prod.description}
+                        onChange={(e) =>
+                          setProdEdits((prev) => ({
+                            ...prev,
+                            [prod.id]: { ...prev[prod.id], description: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-2 rounded-lg border border-[#D2E4E8] text-xs"
+                      />
+                    </div>
+                    <div className="col-span-2 sm:col-span-2 lg:col-span-2">
+                      <button
+                        type="button"
+                        onClick={() => handleSaveProductRow(prod)}
+                        className="w-full px-3 py-2 min-h-[36px] rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
+                      >
+                        Save Changes
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -1632,10 +2619,53 @@ export function AdminDashboard({
           {/* Placements & Fabric Presets */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <section className="bg-white rounded-xl border border-[#D2E4E8] p-5 sm:p-6 space-y-4">
-              <h2 className="text-base font-semibold text-[#0F292E]">Editable Placements</h2>
-              <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold text-[#0F292E]">Editable Placements</h2>
+                  <p className="text-xs text-[#466369]">
+                    Add, rename, or remove shirt print &amp; embroidery placement zones.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSaveCustomConfig({
+                        ...customConfig,
+                        placements: [
+                          'Full Front (12" x 14")',
+                          'Medium Front (8" x 8")',
+                          'Center Chest (5" x 5")',
+                          'Right Chest (5" x 5")',
+                          'Left Chest (5" x 5")',
+                          'Across Chest (4" x 12")',
+                          'Right Vertical (5" x 14")',
+                          'Left Vertical (5" x 14")',
+                          'Front Bottom Right (5" x 6")',
+                          'Front Bottom Left (5" x 6")',
+                          'Full Back (12" x 14")',
+                          'Medium Back (8" x 8")',
+                          'Locker Patch Area (4" x 4")',
+                          'Across Shoulders (4" x 14")',
+                        ],
+                      })
+                    }
+                    className="px-3 py-1.5 rounded-lg bg-[#EDF6F9] border border-[#D2E4E8] text-xs font-medium text-[#006D77] hover:bg-[#dfeff4] cursor-pointer"
+                  >
+                    Load 14 Shirt Placements
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveCustomConfig(customConfig)}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
+                  >
+                    Save Placements
+                  </button>
+                </div>
+              </div>
+              <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
                 {customConfig.placements.map((pl, idx) => (
-                  <div key={`${pl}-${idx}`} className="flex items-center gap-2">
+                  <div key={idx} className="flex items-center gap-2">
                     <input
                       type="text"
                       value={pl}
@@ -1652,6 +2682,7 @@ export function AdminDashboard({
                         const next = customConfig.placements.filter((_, i) => i !== idx);
                         handleSaveCustomConfig({ ...customConfig, placements: next });
                       }}
+                      aria-label={`Remove ${pl}`}
                       className="p-2 text-[#466369] hover:text-red-700 cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -1664,7 +2695,7 @@ export function AdminDashboard({
                   type="text"
                   value={newPlacement}
                   onChange={(e) => setNewPlacement(e.target.value)}
-                  placeholder="Add placement (e.g. Back Hem)"
+                  placeholder='Add placement (e.g. Left Sleeve (4" x 4"))'
                   className="flex-1 px-3 py-2 rounded-lg border border-[#D2E4E8] text-xs sm:text-sm"
                 />
                 <button
@@ -1686,7 +2717,7 @@ export function AdminDashboard({
               <h2 className="text-base font-semibold text-[#0F292E]">Editable Fabric Presets</h2>
               <div className="space-y-2">
                 {customConfig.fabrics.map((fab, idx) => (
-                  <div key={`${fab}-${idx}`} className="flex items-center gap-2">
+                  <div key={idx} className="flex items-center gap-2">
                     <input
                       type="text"
                       value={fab}
@@ -1734,81 +2765,144 @@ export function AdminDashboard({
             </section>
           </div>
 
-          {/* Editable Circular Colour Swatches */}
+          {/* Editable Circular Garment Colour Swatches */}
           <section className="bg-white rounded-xl border border-[#D2E4E8] p-5 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-base font-semibold text-[#0F292E]">
-                Editable Colour Swatches (Product &amp; Print/Thread Palette)
-              </h2>
+              <div>
+                <h2 className="text-base font-semibold text-[#0F292E]">
+                  Editable Garment Colour Swatches
+                </h2>
+                <p className="text-xs text-[#466369]">
+                  Shown on customizable apparel pages. Pick a swatch colour, edit its name or hex code, and click Save Colours.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => handleSaveCustomConfig(customConfig)}
-                className="px-4 py-2 rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
+                className="px-4 py-2 min-h-[38px] rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
               >
                 Save Colours
               </button>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {customConfig.colors.map((c, idx) => (
-                <div key={`${c.name}-${idx}`} className="flex items-center gap-2 p-2.5 rounded-xl bg-[#EDF6F9] border border-[#D2E4E8]">
-                  <input
-                    type="color"
-                    value={c.hex}
-                    onChange={(e) => {
-                      const next = [...customConfig.colors];
-                      next[idx] = { ...c, hex: e.target.value };
-                      setCustomConfig({ ...customConfig, colors: next });
-                    }}
-                    className="w-8 h-8 rounded-full border-0 bg-transparent cursor-pointer shrink-0"
-                  />
-                  <input
-                    type="text"
-                    value={c.name}
-                    onChange={(e) => {
-                      const next = [...customConfig.colors];
-                      next[idx] = { ...c, name: e.target.value };
-                      setCustomConfig({ ...customConfig, colors: next });
-                    }}
-                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#D2E4E8] text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = customConfig.colors.filter((_, i) => i !== idx);
-                      handleSaveCustomConfig({ ...customConfig, colors: next });
-                    }}
-                    className="p-1.5 text-[#466369] hover:text-red-700 cursor-pointer"
+              {customConfig.colors.map((c, idx) => {
+                const safeHex = /^#[0-9a-fA-F]{6}$/.test(c.hex) ? c.hex : '#006D77';
+                return (
+                  <div
+                    key={idx}
+                    className="flex items-center gap-2 p-2.5 rounded-xl bg-[#EDF6F9] border border-[#D2E4E8]"
                   >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              ))}
+                    <label
+                      className="relative w-8 h-8 rounded-full border border-[#C6DCE1] shrink-0 overflow-hidden cursor-pointer shadow-xs"
+                      style={{ backgroundColor: safeHex }}
+                      title={`Pick colour for ${c.name || 'swatch'}`}
+                    >
+                      <input
+                        type="color"
+                        value={safeHex}
+                        onChange={(e) => {
+                          const next = [...customConfig.colors];
+                          next[idx] = { ...c, hex: e.target.value };
+                          setCustomConfig({ ...customConfig, colors: next });
+                        }}
+                        aria-label={`Colour picker for ${c.name}`}
+                        className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
+                      />
+                    </label>
+                    <input
+                      type="text"
+                      value={c.name}
+                      onChange={(e) => {
+                        const next = [...customConfig.colors];
+                        next[idx] = { ...c, name: e.target.value };
+                        setCustomConfig({ ...customConfig, colors: next });
+                      }}
+                      placeholder="Colour name"
+                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white border border-[#D2E4E8] text-xs font-medium text-[#0F292E]"
+                    />
+                    <input
+                      type="text"
+                      value={c.hex}
+                      onChange={(e) => {
+                        const next = [...customConfig.colors];
+                        next[idx] = { ...c, hex: e.target.value };
+                        setCustomConfig({ ...customConfig, colors: next });
+                      }}
+                      aria-label={`Hex code for ${c.name}`}
+                      maxLength={7}
+                      className="w-20 px-2 py-1.5 rounded-lg bg-white border border-[#D2E4E8] text-[11px] font-mono text-[#466369]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (customConfig.colors.length <= 1) {
+                          showToast('Keep at least one garment colour swatch.');
+                          return;
+                        }
+                        const next = customConfig.colors.filter((_, i) => i !== idx);
+                        handleSaveCustomConfig({ ...customConfig, colors: next });
+                      }}
+                      aria-label={`Remove ${c.name}`}
+                      className="p-1.5 text-[#466369] hover:text-red-700 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
 
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#EDF6F9]">
+              <label
+                className="relative w-9 h-9 rounded-lg border border-[#D2E4E8] cursor-pointer overflow-hidden shrink-0"
+                style={{ backgroundColor: /^#[0-9a-fA-F]{6}$/.test(newColorHex) ? newColorHex : '#006D77' }}
+                title="Pick new colour"
+              >
+                <input
+                  type="color"
+                  value={/^#[0-9a-fA-F]{6}$/.test(newColorHex) ? newColorHex : '#006D77'}
+                  onChange={(e) => setNewColorHex(e.target.value)}
+                  aria-label="New colour picker"
+                  className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
+                />
+              </label>
               <input
-                type="color"
+                type="text"
                 value={newColorHex}
                 onChange={(e) => setNewColorHex(e.target.value)}
-                className="w-9 h-9 rounded-lg border border-[#D2E4E8] cursor-pointer"
+                maxLength={7}
+                aria-label="New colour hex code"
+                className="w-24 px-2.5 py-2 rounded-lg border border-[#D2E4E8] text-xs font-mono"
               />
               <input
                 type="text"
                 value={newColorName}
                 onChange={(e) => setNewColorName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (!newColorName.trim()) return;
+                    const next = [...customConfig.colors, { name: newColorName.trim(), hex: newColorHex }];
+                    setNewColorName('');
+                    handleSaveCustomConfig({ ...customConfig, colors: next });
+                  }
+                }}
                 placeholder="New Colour Name (e.g. Olive)"
                 className="flex-1 min-w-[180px] px-3 py-2 rounded-lg border border-[#D2E4E8] text-xs sm:text-sm"
               />
               <button
                 type="button"
                 onClick={() => {
-                  if (!newColorName.trim()) return;
+                  if (!newColorName.trim()) {
+                    showToast('Enter a colour name before adding.');
+                    return;
+                  }
                   const next = [...customConfig.colors, { name: newColorName.trim(), hex: newColorHex }];
                   setNewColorName('');
                   handleSaveCustomConfig({ ...customConfig, colors: next });
                 }}
-                className="px-4 py-2 rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
+                className="px-4 py-2 min-h-[38px] rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
               >
                 + Add Colour
               </button>
