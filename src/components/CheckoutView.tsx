@@ -25,7 +25,6 @@ export function CheckoutView({
   onBackToStore,
 }: CheckoutViewProps) {
   const [customerName, setCustomerName] = useState(user?.name || '');
-  const [customerEmail, setCustomerEmail] = useState(user?.email || '');
   const [customerPhone, setCustomerPhone] = useState(user?.phone || '');
   const [selectedAddressId, setSelectedAddressId] = useState<string>(
     addresses.find((a) => a.is_default)?.id || addresses[0]?.id || ''
@@ -50,7 +49,6 @@ export function CheckoutView({
   useEffect(() => {
     if (user) {
       if (!customerName) setCustomerName(user.name);
-      if (!customerEmail) setCustomerEmail(user.email);
       if (!customerPhone) setCustomerPhone(user.phone);
     }
   }, [user]);
@@ -129,8 +127,8 @@ export function CheckoutView({
       setError('Please add or select a delivery address first.');
       return;
     }
-    if (!customerName.trim() || !customerEmail.trim() || !customerPhone.trim()) {
-      setError('Please enter your name, email (for automated updates), and phone number.');
+    if (!customerName.trim() || !customerPhone.trim()) {
+      setError('Please enter your full name and WhatsApp / mobile phone number.');
       return;
     }
     if (upiRef.trim().length < 4) {
@@ -142,7 +140,6 @@ export function CheckoutView({
     try {
       const res = await api.createOrder({
         customer_name: customerName.trim(),
-        customer_email: customerEmail.trim(),
         customer_phone: customerPhone.trim(),
         shipping_address: activeAddress,
         items: cart.map((item) => ({
@@ -203,15 +200,15 @@ export function CheckoutView({
       <div className="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left 7 Columns: Contact, Saved Addresses with GPS, Payment Mode */}
         <div className="lg:col-span-7 space-y-6">
-          {/* 1. Customer Contact for Automated Email & Push Updates */}
+          {/* 1. Customer Contact for WhatsApp & Push Updates */}
           <section className="bg-white rounded-xl border border-[#D2E4E8] p-5 sm:p-6 space-y-4">
             <div>
-              <h2 className="text-base font-semibold text-[#0F292E]">1. Contact for Automated Order Emails</h2>
+              <h2 className="text-base font-semibold text-[#0F292E]">1. Contact &amp; WhatsApp Order Updates</h2>
               <p className="text-xs text-[#466369]">
-                Status updates and tracking alerts are automatically sent to this email address.
+                Live tracking access and order status updates are linked directly to this WhatsApp / mobile number.
               </p>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium text-[#0F292E] mb-1">Full Name</label>
                 <input
@@ -224,18 +221,7 @@ export function CheckoutView({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#0F292E] mb-1">Email Address</label>
-                <input
-                  type="email"
-                  required
-                  value={customerEmail}
-                  onChange={(e) => setCustomerEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className="w-full px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#0F292E] mb-1">Mobile Phone</label>
+                <label className="block text-xs font-medium text-[#0F292E] mb-1">WhatsApp / Mobile Number</label>
                 <input
                   type="tel"
                   required

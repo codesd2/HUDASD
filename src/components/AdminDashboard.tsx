@@ -1,14 +1,16 @@
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
   BarChart3,
   Box,
+  CheckCircle2,
   LayoutTemplate,
   Lock,
   LogOut,
-  Mail,
   MapPin,
   Menu,
+  MessageCircle,
   Plus,
   Send,
   SlidersHorizontal,
@@ -75,6 +77,8 @@ const DEFAULT_CATEGORY_TABS: CategoryTabItem[] = [
 ];
 
 const TAB_IMAGE_PRESETS = [
+  { label: 'Vastrotam Saree, Style & Gold', url: '/assets/aistudio/Vastrotam__Saree__Style_and_Gold_6875f4e4.png' },
+  { label: 'Vastrotam 3-Panel Showcase', url: '/assets/aistudio/Vastrotam__Tradition_in_Every_Detail_95beda48.png' },
   { label: 'Atelier Hero', url: '/src/assets/images/hero_kora_zari_1795444899389.jpg' },
   { label: 'Banarasi Saree', url: '/src/assets/images/product_banarasi_saree_1795444899339.jpg' },
   { label: 'Custom Apparel', url: '/src/assets/images/product_mens_printable_1795444900163.jpg' },
@@ -149,6 +153,12 @@ export function AdminDashboard({
   const [emails, setEmails] = useState<EmailNotificationLog[]>([]);
   const [customConfig, setCustomConfig] = useState<CustomizationConfig | null>(null);
   const [frontpageConfig, setFrontpageConfig] = useState<FrontpageConfig>({
+    heroImageUrl: '/assets/aistudio/Vastrotam__Saree__Style_and_Gold_6875f4e4.png',
+    heroEyebrow: 'Handloom Sarees · Customization · Jewellery',
+    heroTitle: 'Heirloom textiles and custom craft, tailored to every occasion.',
+    heroSubtitle:
+      'Explore pure Varanasi silks, customizable apparel with DTG, puff, embroidery, glitter, and metallic finishes, and handcrafted Kundan jewellery — with instant UPI QR or 25% advance COD checkout.',
+    heroBadgeText: '',
     sectionTitle: 'Featured Collections',
     sectionSubtitle: 'Browse our curated sarees, customizable apparel, and heirloom jewellery.',
     allTabMode: 'featured_first',
@@ -168,6 +178,11 @@ export function AdminDashboard({
   >({});
   const [loadingData, setLoadingData] = useState(false);
   const [actionFeedback, setActionFeedback] = useState('');
+  const [savePopup, setSavePopup] = useState<{
+    title: string;
+    message: string;
+    variant: 'success' | 'error';
+  } | null>(null);
 
   // Order status dispatch state
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
@@ -381,6 +396,28 @@ export function AdminDashboard({
     }
   }, []);
 
+  const loadLiveOrderUpdates = useCallback(async () => {
+    try {
+      const [ov, ordRes, mailRes] = await Promise.all([
+        api.getAdminOverview(),
+        api.getAdminOrders(),
+        api.getAdminEmails(),
+      ]);
+      setOverview(ov);
+      setOrders(ordRes.orders);
+      setEmails(mailRes.emails);
+      setStatusDrafts((prev) => {
+        const next: Record<string, OrderStatus> = { ...prev };
+        for (const o of ordRes.orders) {
+          if (!next[o.id]) next[o.id] = o.status;
+        }
+        return next;
+      });
+    } catch {
+      // Ignore transient live order refresh failures
+    }
+  }, []);
+
   useEffect(() => {
     if (authenticated) {
       loadAllAdminData();
@@ -389,9 +426,18 @@ export function AdminDashboard({
 
   useEffect(() => {
     if (authenticated && liveOrderEvent) {
-      loadAllAdminData();
+      loadLiveOrderUpdates();
     }
-  }, [authenticated, liveOrderEvent, loadAllAdminData]);
+  }, [authenticated, liveOrderEvent, loadLiveOrderUpdates]);
+
+  useEffect(() => {
+    if (!savePopup) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSavePopup(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [savePopup]);
 
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -415,6 +461,10 @@ export function AdminDashboard({
   const showToast = (msg: string) => {
     setActionFeedback(msg);
     window.setTimeout(() => setActionFeedback(''), 3500);
+  };
+
+  const showConfirmPopup = (title: string, message: string, variant: 'success' | 'error' = 'success') => {
+    setSavePopup({ title, message, variant });
   };
 
   const categoryDropdownOptions: MultiSelectOption[] = useMemo(
@@ -540,12 +590,20 @@ export function AdminDashboard({
     const nextStatus = statusDrafts[orderId];
     const note = noteDrafts[orderId] || '';
     try {
-      await api.updateOrderStatus(orderId, nextStatus, note);
+      const res = await api.updateOrderStatus(orderId, nextStatus, note);
       setNoteDrafts((prev) => ({ ...prev, [orderId]: '' }));
-      await loadAllAdminData();
-      showToast(`Order ${orderId} updated to "${nextStatus}" — live push & email sent.`);
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? res.order : o)));
+      await loadLiveOrderUpdates();
+      showConfirmPopup(
+        'Order Status Saved',
+        `Order ${orderId} updated to "${nextStatus}" and WhatsApp notification logged.`
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to update order.');
+      showConfirmPopup(
+        'Order Update Failed',
+        err instanceof Error ? err.message : 'Failed to update order.',
+        'error'
+      );
     }
   };
 
@@ -583,16 +641,76 @@ export function AdminDashboard({
     }
   };
 
+  const syncSingleProductState = (saved: Product) => {
+    setProducts((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
+    const parsedCats =
+      Array.isArray(saved.categories) && saved.categories.length > 0 ? saved.categories : [saved.category];
+    const parsedSubs = saved.subcategory
+      ? saved.subcategory
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+    const parsedFabrics = saved.fabric_or_material
+      ? saved.fabric_or_material
+          .split(',')
+          .map((f) => f.trim())
+          .filter(Boolean)
+      : [];
+    const parsedImages =
+      Array.isArray(saved.images) && saved.images.length > 0
+        ? saved.images
+        : saved.image_url
+          ? [saved.image_url]
+          : [];
+    const parsedFocals = parsedImages.map((_, idx) =>
+      normalizeFocalPoint(
+        saved.image_focal_points?.[idx] ?? (idx === 0 ? saved.image_focal_point : DEFAULT_FOCAL_POINT)
+      )
+    );
+    setProdEdits((prev) => ({
+      ...prev,
+      [saved.id]: {
+        name: saved.name,
+        description: saved.description,
+        images: parsedImages,
+        focal_points: parsedFocals,
+        categories: parsedCats,
+        subcategories: parsedSubs,
+        fabrics: parsedFabrics,
+        sizes: saved.available_sizes,
+        colors: saved.available_colors,
+        show_color: saved.show_color !== false,
+        show_size: saved.show_size !== false,
+        price: String(saved.price),
+        compare_at_price: saved.compare_at_price ? String(saved.compare_at_price) : '',
+        stock: String(saved.stock),
+        promo_badge: saved.promo_badge || '',
+      },
+    }));
+    setFrontpageDrafts((prev) => ({
+      ...prev,
+      [saved.id]: {
+        is_featured: Boolean(saved.is_featured),
+        featured_order: saved.featured_order < 999 ? saved.featured_order : prev[saved.id]?.featured_order ?? 1,
+        promo_badge: saved.promo_badge || '',
+        promo_tone: saved.promo_tone || 'coral',
+        compare_at_price: saved.compare_at_price ? String(saved.compare_at_price) : '',
+      },
+    }));
+  };
+
   const handleCreateProduct = async (e: FormEvent) => {
     e.preventDefault();
     try {
+      const createdName = newProdName.trim();
       const primaryCat = newProdCategories[0] || 'customization';
       const cleanedImages = newProdImages.map((u) => u.trim()).filter(Boolean);
       const cleanedFocals = cleanedImages.map((_, idx) =>
         normalizeFocalPoint(newProdFocalPoints[idx] ?? DEFAULT_FOCAL_POINT)
       );
       await api.createProduct({
-        name: newProdName,
+        name: createdName,
         category: primaryCat,
         categories: newProdCategories.length > 0 ? newProdCategories : [primaryCat],
         subcategory:
@@ -633,76 +751,154 @@ export function AdminDashboard({
       setNewProdShowSize(true);
       setNewProdDesc('');
       await Promise.all([loadAllAdminData(), onCatalogChanged()]);
-      showToast('New inventory item added to storefront.');
+      showConfirmPopup(
+        'Product Added',
+        `"${createdName || 'New product'}" has been saved and published to the storefront.`
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to add product.');
+      showConfirmPopup(
+        'Save Failed',
+        err instanceof Error ? err.message : 'Unable to add product.',
+        'error'
+      );
     }
   };
 
   const handleSaveProductRow = async (prod: Product) => {
     const edit = prodEdits[prod.id];
     if (!edit) return;
-    const primaryCat = edit.categories[0] || prod.category;
-    const cleanedImages = edit.images.map((u) => u.trim()).filter(Boolean);
-    const finalImages = cleanedImages.length > 0 ? cleanedImages : [prod.image_url];
-    const finalFocals = finalImages.map((_, idx) =>
-      normalizeFocalPoint(edit.focal_points?.[idx] ?? DEFAULT_FOCAL_POINT)
-    );
-    await api.updateProduct(prod.id, {
-      name: edit.name.trim() || prod.name,
-      description: edit.description,
-      image_url: finalImages[0] || prod.image_url,
-      images: finalImages,
-      image_focal_points: finalFocals,
-      category: primaryCat,
-      categories: edit.categories.length > 0 ? edit.categories : [primaryCat],
-      subcategory: edit.subcategories.length > 0 ? edit.subcategories.join(', ') : prod.subcategory,
-      fabric_or_material:
-        edit.fabrics.length > 0 ? edit.fabrics.join(', ') : prod.fabric_or_material,
-      available_sizes: edit.sizes.length > 0 ? edit.sizes : prod.available_sizes,
-      available_colors: edit.colors.length > 0 ? edit.colors : prod.available_colors,
-      show_color: edit.show_color,
-      show_size: edit.show_size,
-      price: Number(edit.price),
-      compare_at_price: edit.compare_at_price.trim() ? Number(edit.compare_at_price) : null,
-      stock: Number(edit.stock),
-      promo_badge: edit.promo_badge.trim(),
-    });
-    await Promise.all([loadAllAdminData(), onCatalogChanged()]);
-    showToast(`Saved changes for ${edit.name || prod.name}.`);
+    try {
+      const primaryCat = edit.categories[0] || prod.category;
+      const cleanedImages = edit.images.map((u) => u.trim()).filter(Boolean);
+      const finalImages = cleanedImages.length > 0 ? cleanedImages : [prod.image_url];
+      const finalFocals = finalImages.map((_, idx) =>
+        normalizeFocalPoint(edit.focal_points?.[idx] ?? DEFAULT_FOCAL_POINT)
+      );
+      const res = await api.updateProduct(prod.id, {
+        name: edit.name.trim() || prod.name,
+        description: edit.description,
+        image_url: finalImages[0] || prod.image_url,
+        images: finalImages,
+        image_focal_points: finalFocals,
+        category: primaryCat,
+        categories: edit.categories.length > 0 ? edit.categories : [primaryCat],
+        subcategory: edit.subcategories.length > 0 ? edit.subcategories.join(', ') : prod.subcategory,
+        fabric_or_material:
+          edit.fabrics.length > 0 ? edit.fabrics.join(', ') : prod.fabric_or_material,
+        available_sizes: edit.sizes.length > 0 ? edit.sizes : prod.available_sizes,
+        available_colors: edit.colors.length > 0 ? edit.colors : prod.available_colors,
+        show_color: edit.show_color,
+        show_size: edit.show_size,
+        price: Number(edit.price),
+        compare_at_price: edit.compare_at_price.trim() ? Number(edit.compare_at_price) : null,
+        stock: Number(edit.stock),
+        promo_badge: edit.promo_badge.trim(),
+      });
+      syncSingleProductState(res.product);
+      await onCatalogChanged();
+      showConfirmPopup(
+        'Product Changes Saved',
+        `Saved all updates for "${res.product.name}".`
+      );
+    } catch (err) {
+      showConfirmPopup(
+        'Save Failed',
+        err instanceof Error ? err.message : 'Unable to save product changes.',
+        'error'
+      );
+    }
   };
 
   const handleToggleProductActive = async (prod: Product) => {
-    await api.updateProduct(prod.id, { active: !prod.active });
-    await Promise.all([loadAllAdminData(), onCatalogChanged()]);
-    showToast(`${prod.name} is now ${!prod.active ? 'visible' : 'hidden'}.`);
+    try {
+      const res = await api.updateProduct(prod.id, { active: !prod.active });
+      syncSingleProductState(res.product);
+      await onCatalogChanged();
+      showConfirmPopup(
+        'Visibility Updated',
+        `"${prod.name}" is now ${res.product.active ? 'visible' : 'hidden'} on the storefront.`
+      );
+    } catch (err) {
+      showConfirmPopup(
+        'Update Failed',
+        err instanceof Error ? err.message : 'Unable to update visibility.',
+        'error'
+      );
+    }
   };
 
   const handleToggleProductCustomizable = async (prod: Product) => {
-    await api.updateProduct(prod.id, { is_customizable: !prod.is_customizable });
-    await Promise.all([loadAllAdminData(), onCatalogChanged()]);
-    showToast(`${prod.name} customization ${!prod.is_customizable ? 'enabled' : 'disabled'}.`);
+    try {
+      const res = await api.updateProduct(prod.id, { is_customizable: !prod.is_customizable });
+      syncSingleProductState(res.product);
+      await onCatalogChanged();
+      showConfirmPopup(
+        'Customization Updated',
+        `Customization ${res.product.is_customizable ? 'enabled' : 'disabled'} for "${prod.name}".`
+      );
+    } catch (err) {
+      showConfirmPopup(
+        'Update Failed',
+        err instanceof Error ? err.message : 'Unable to update customization setting.',
+        'error'
+      );
+    }
   };
 
   const handleToggleProductShowColor = async (prod: Product) => {
-    const nextVal = prod.show_color === false;
-    await api.updateProduct(prod.id, { show_color: nextVal });
-    await Promise.all([loadAllAdminData(), onCatalogChanged()]);
-    showToast(`${prod.name} colour selector ${nextVal ? 'shown' : 'hidden'} on storefront.`);
+    try {
+      const nextVal = prod.show_color === false;
+      const res = await api.updateProduct(prod.id, { show_color: nextVal });
+      syncSingleProductState(res.product);
+      await onCatalogChanged();
+      showConfirmPopup(
+        'Colour Selector Updated',
+        `Colour selector is now ${nextVal ? 'shown' : 'hidden'} for "${prod.name}".`
+      );
+    } catch (err) {
+      showConfirmPopup(
+        'Update Failed',
+        err instanceof Error ? err.message : 'Unable to update colour selector.',
+        'error'
+      );
+    }
   };
 
   const handleToggleProductShowSize = async (prod: Product) => {
-    const nextVal = prod.show_size === false;
-    await api.updateProduct(prod.id, { show_size: nextVal });
-    await Promise.all([loadAllAdminData(), onCatalogChanged()]);
-    showToast(`${prod.name} size selector ${nextVal ? 'shown' : 'hidden'} on storefront.`);
+    try {
+      const nextVal = prod.show_size === false;
+      const res = await api.updateProduct(prod.id, { show_size: nextVal });
+      syncSingleProductState(res.product);
+      await onCatalogChanged();
+      showConfirmPopup(
+        'Size Selector Updated',
+        `Size selector is now ${nextVal ? 'shown' : 'hidden'} for "${prod.name}".`
+      );
+    } catch (err) {
+      showConfirmPopup(
+        'Update Failed',
+        err instanceof Error ? err.message : 'Unable to update size selector.',
+        'error'
+      );
+    }
   };
 
   const handleSaveFrontpageConfig = async (nextCfg: FrontpageConfig) => {
-    const res = await api.saveFrontpageConfig(nextCfg);
-    setFrontpageConfig(res.config);
-    await onFrontpageConfigChanged();
-    showToast('Frontpage headings, tab images, and display mode updated.');
+    try {
+      const res = await api.saveFrontpageConfig(nextCfg);
+      setFrontpageConfig(res.config);
+      await onFrontpageConfigChanged();
+      showConfirmPopup(
+        'Frontpage Settings Saved',
+        'Hero showcase, section headings, square tab images, and Featured Collections mode have been saved.'
+      );
+    } catch (err) {
+      showConfirmPopup(
+        'Save Failed',
+        err instanceof Error ? err.message : 'Unable to save frontpage settings.',
+        'error'
+      );
+    }
   };
 
   const updateCategoryTab = (tabId: CatalogTab, patch: Partial<CategoryTabItem>) => {
@@ -729,22 +925,49 @@ export function AdminDashboard({
     }
   };
 
+  const handleHeroImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageToDataUrl(file, 1400);
+      setFrontpageConfig((prev) => ({ ...prev, heroImageUrl: dataUrl }));
+      showToast('Hero showcase image ready — click "Save Hero & Frontpage Settings" to publish.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to process image.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
   const handleSaveFrontpageProducts = async () => {
-    const payload = products.map((p, idx) => {
-      const draft = frontpageDrafts[p.id];
-      return {
-        id: p.id,
-        is_featured: draft ? draft.is_featured : p.is_featured,
-        featured_order: draft ? Math.max(1, Number(draft.featured_order || idx + 1)) : idx + 1,
-        promo_badge: draft ? draft.promo_badge.trim() : p.promo_badge,
-        promo_tone: draft ? draft.promo_tone : p.promo_tone,
-        compare_at_price:
-          draft && draft.compare_at_price.trim() ? Number(draft.compare_at_price) : null,
-      };
-    });
-    await api.saveFrontpageProducts(payload);
-    await Promise.all([loadAllAdminData(), onCatalogChanged()]);
-    showToast('Frontpage featured products, order, and sale/discount bubbles saved.');
+    try {
+      const payload = products.map((p, idx) => {
+        const draft = frontpageDrafts[p.id];
+        return {
+          id: p.id,
+          is_featured: draft ? draft.is_featured : p.is_featured,
+          featured_order: draft ? Math.max(1, Number(draft.featured_order || idx + 1)) : idx + 1,
+          promo_badge: draft ? draft.promo_badge.trim() : p.promo_badge,
+          promo_tone: draft ? draft.promo_tone : p.promo_tone,
+          compare_at_price:
+            draft && draft.compare_at_price.trim() ? Number(draft.compare_at_price) : null,
+        };
+      });
+      const res = await api.saveFrontpageProducts(payload);
+      setProducts(res.products);
+      res.products.forEach((saved) => syncSingleProductState(saved));
+      await onCatalogChanged();
+      showConfirmPopup(
+        'Featured Collections Saved',
+        'Featured product selections, display order, and sale/discount bubbles have been saved.'
+      );
+    } catch (err) {
+      showConfirmPopup(
+        'Save Failed',
+        err instanceof Error ? err.message : 'Unable to save featured products.',
+        'error'
+      );
+    }
   };
 
   const moveFeaturedDraft = (productId: string, direction: -1 | 1) => {
@@ -812,9 +1035,16 @@ export function AdminDashboard({
       const fpRes = await api.getFrontpageConfig();
       setFrontpageConfig(fpRes.config);
       await Promise.all([onCustomizationConfigChanged(), onFrontpageConfigChanged()]);
-      showToast('Categories, subcategories, customization options, fabrics, sizes & colours saved.');
+      showConfirmPopup(
+        'Options Saved',
+        'Categories, subcategories, customization options, fabrics, sizes & colours have been saved.'
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to save settings.');
+      showConfirmPopup(
+        'Save Failed',
+        err instanceof Error ? err.message : 'Unable to save settings.',
+        'error'
+      );
     }
   };
 
@@ -869,8 +1099,9 @@ export function AdminDashboard({
   const handleCreateCityRate = async (e: FormEvent) => {
     e.preventDefault();
     try {
+      const savedCity = newCity.trim();
       await api.saveCityRate({
-        city: newCity,
+        city: savedCity,
         state: newState,
         delivery_fee: Number(newFee),
         free_above: Number(newFreeAbove),
@@ -878,23 +1109,54 @@ export function AdminDashboard({
       });
       setNewCity('');
       setNewState('');
-      await Promise.all([loadAllAdminData(), onCityRatesChanged()]);
-      showToast('City delivery rate saved.');
+      const rateRes = await api.getCityRates();
+      setCityRates(rateRes.rates);
+      const rEdits: Record<string, { delivery_fee: string; free_above: string; eta_days: string }> = {};
+      for (const r of rateRes.rates) {
+        rEdits[r.id] = {
+          delivery_fee: String(r.delivery_fee),
+          free_above: String(r.free_above),
+          eta_days: r.eta_days,
+        };
+      }
+      setRateEdits(rEdits);
+      await onCityRatesChanged();
+      showConfirmPopup(
+        'City Rate Saved',
+        `Delivery rate for "${savedCity}" has been saved.`
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to save city rate.');
+      showConfirmPopup(
+        'Save Failed',
+        err instanceof Error ? err.message : 'Unable to save city rate.',
+        'error'
+      );
     }
   };
 
   const handleSaveCityRateRow = async (rate: CityRate) => {
     const edit = rateEdits[rate.id];
     if (!edit) return;
-    await api.updateCityRate(rate.id, {
-      delivery_fee: Number(edit.delivery_fee),
-      free_above: Number(edit.free_above),
-      eta_days: edit.eta_days,
-    });
-    await Promise.all([loadAllAdminData(), onCityRatesChanged()]);
-    showToast(`Updated delivery rate for ${rate.city}.`);
+    try {
+      await api.updateCityRate(rate.id, {
+        delivery_fee: Number(edit.delivery_fee),
+        free_above: Number(edit.free_above),
+        eta_days: edit.eta_days,
+      });
+      const rateRes = await api.getCityRates();
+      setCityRates(rateRes.rates);
+      await onCityRatesChanged();
+      showConfirmPopup(
+        'City Rate Updated',
+        `Saved updated delivery rate for ${rate.city}.`
+      );
+    } catch (err) {
+      showConfirmPopup(
+        'Save Failed',
+        err instanceof Error ? err.message : 'Unable to update city rate.',
+        'error'
+      );
+    }
   };
 
   const filteredOrders =
@@ -914,7 +1176,7 @@ export function AdminDashboard({
     { id: 'inventory', label: 'Inventory', count: products.length, icon: Box },
     { id: 'customization', label: 'Customization Options', icon: SlidersHorizontal },
     { id: 'rates', label: 'City Delivery Rates', count: cityRates.length, icon: MapPin },
-    { id: 'emails', label: 'Email Logs', count: emails.length, icon: Mail },
+    { id: 'emails', label: 'WhatsApp Logs', count: emails.length, icon: MessageCircle },
   ];
 
   const activeMenuItem = adminMenuItems.find((item) => item.id === activeTab) || adminMenuItems[0];
@@ -1105,7 +1367,7 @@ export function AdminDashboard({
                 <thead>
                   <tr className="border-b border-[#D2E4E8] text-[#466369]">
                     <th className="py-2.5 pr-4 font-medium">Customer</th>
-                    <th className="py-2.5 pr-4 font-medium">Email</th>
+                    <th className="py-2.5 pr-4 font-medium">WhatsApp / Phone</th>
                     <th className="py-2.5 px-4 font-medium text-right">Orders</th>
                     <th className="py-2.5 px-4 font-medium text-right">Total Spend</th>
                     <th className="py-2.5 pl-4 font-medium text-right">Last Purchase</th>
@@ -1113,9 +1375,9 @@ export function AdminDashboard({
                 </thead>
                 <tbody className="divide-y divide-[#EDF6F9]">
                   {overview.topCustomers.map((cust) => (
-                    <tr key={cust.email} className="hover:bg-[#EDF6F9]/50">
+                    <tr key={cust.phone || cust.name} className="hover:bg-[#EDF6F9]/50">
                       <td className="py-3 pr-4 font-semibold text-[#0F292E]">{cust.name}</td>
-                      <td className="py-3 pr-4 text-[#466369]">{cust.email}</td>
+                      <td className="py-3 pr-4 font-mono text-[#466369]">{cust.phone}</td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums">{cust.ordersCount}</td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#006D77]">
                         {formatINR(cust.totalSpent)}
@@ -1135,6 +1397,149 @@ export function AdminDashboard({
       {/* TAB: FRONTPAGE FEATURED & PROMO BUBBLES */}
       {activeTab === 'frontpage' && (
         <div className="space-y-6">
+          {/* Hero Showcase Image & Text Editor */}
+          <section className="bg-white rounded-xl border border-[#D2E4E8] p-5 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-[#0F292E]">
+                  Frontpage Hero Showcase Image &amp; Text
+                </h2>
+                <p className="text-xs text-[#466369]">
+                  Change the hero showcase photo, headline, tagline, or optional bottom image caption overlay.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleSaveFrontpageConfig(frontpageConfig)}
+                className="px-4 py-2 min-h-[40px] rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
+              >
+                Save Hero &amp; Frontpage Settings
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <div className="lg:col-span-5 space-y-3">
+                <div className="relative aspect-[3/2] w-full rounded-xl overflow-hidden border border-[#D2E4E8] bg-[#FBF1DF]">
+                  <img
+                    src={frontpageConfig.heroImageUrl || '/assets/aistudio/Vastrotam__Saree__Style_and_Gold_6875f4e4.png'}
+                    alt="Hero Showcase Preview"
+                    className="w-full h-full object-cover object-center"
+                  />
+                  {frontpageConfig.heroBadgeText?.trim() && (
+                    <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-[#0F292E]/85 via-[#0F292E]/40 to-transparent">
+                      <p className="text-xs text-white font-medium">{frontpageConfig.heroBadgeText.trim()}</p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#466369] mb-1">Hero Image URL</label>
+                    <input
+                      type="text"
+                      value={frontpageConfig.heroImageUrl?.startsWith('data:') ? '' : frontpageConfig.heroImageUrl || ''}
+                      onChange={(e) => setFrontpageConfig({ ...frontpageConfig, heroImageUrl: e.target.value })}
+                      placeholder={frontpageConfig.heroImageUrl?.startsWith('data:') ? 'Custom uploaded image' : '/assets/aistudio/... or https://...'}
+                      className="w-full px-2.5 py-2 rounded-lg bg-white border border-[#D2E4E8] text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#466369] mb-1">Quick Preset</label>
+                    <select
+                      value={TAB_IMAGE_PRESETS.some((p) => p.url === frontpageConfig.heroImageUrl) ? frontpageConfig.heroImageUrl : ''}
+                      onChange={(e) => {
+                        if (e.target.value) setFrontpageConfig({ ...frontpageConfig, heroImageUrl: e.target.value });
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg bg-white border border-[#D2E4E8] text-xs"
+                    >
+                      <option value="">Select preset image...</option>
+                      {TAB_IMAGE_PRESETS.map((preset) => (
+                        <option key={preset.url} value={preset.url}>
+                          {preset.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <label className="inline-flex w-full items-center justify-center gap-1.5 px-3 py-2 min-h-[38px] rounded-lg bg-[#EDF6F9] border border-[#D2E4E8] text-xs font-semibold text-[#006D77] hover:bg-[#FFDDD2]/40 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Upload New Hero Image</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleHeroImageUpload}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+
+              <div className="lg:col-span-7 space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#0F292E] mb-1">
+                    Hero Top Tagline
+                  </label>
+                  <input
+                    type="text"
+                    value={frontpageConfig.heroEyebrow || ''}
+                    onChange={(e) => setFrontpageConfig({ ...frontpageConfig, heroEyebrow: e.target.value })}
+                    placeholder="Handloom Sarees · Customization · Jewellery"
+                    className="w-full px-3 py-2 rounded-lg border border-[#D2E4E8] text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#0F292E] mb-1">
+                    Hero Main Headline
+                  </label>
+                  <input
+                    type="text"
+                    value={frontpageConfig.heroTitle || ''}
+                    onChange={(e) => setFrontpageConfig({ ...frontpageConfig, heroTitle: e.target.value })}
+                    placeholder="Heirloom textiles and custom craft, tailored to every occasion."
+                    className="w-full px-3 py-2 rounded-lg border border-[#D2E4E8] text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#0F292E] mb-1">
+                    Hero Subtitle Description
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={frontpageConfig.heroSubtitle || ''}
+                    onChange={(e) => setFrontpageConfig({ ...frontpageConfig, heroSubtitle: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-[#D2E4E8] text-sm"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-[#0F292E]">
+                      Hero Image Bottom Caption Overlay (Optional)
+                    </label>
+                    {frontpageConfig.heroBadgeText?.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setFrontpageConfig({ ...frontpageConfig, heroBadgeText: '' })}
+                        className="text-[11px] font-semibold text-[#006D77] hover:underline cursor-pointer"
+                      >
+                        Clear Overlay Text
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={frontpageConfig.heroBadgeText || ''}
+                    onChange={(e) => setFrontpageConfig({ ...frontpageConfig, heroBadgeText: e.target.value })}
+                    placeholder="Leave blank for clean hero image without overlay text"
+                    className="w-full px-3 py-2 rounded-lg border border-[#D2E4E8] text-sm"
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+
           <section className="bg-white rounded-xl border border-[#D2E4E8] p-5 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -1563,7 +1968,7 @@ export function AdminDashboard({
                       <span>·</span>
                       <span className="font-semibold text-[#0F292E]">{ord.customer_name}</span>
                       <span>·</span>
-                      <span className="text-[#466369]">{ord.customer_email}</span>
+                      <span className="font-mono text-[#466369]">{ord.customer_phone}</span>
                       <span>·</span>
                       <span className="font-mono text-[#466369]">{ord.city}</span>
                     </div>
@@ -1615,7 +2020,7 @@ export function AdminDashboard({
                       onChange={(e) =>
                         setNoteDrafts((prev) => ({ ...prev, [ord.id]: e.target.value }))
                       }
-                      placeholder="Dispatch note (included in push & email)..."
+                      placeholder="Dispatch note (included in live push & WhatsApp alert)..."
                       className="w-full px-3 py-2.5 min-h-[40px] rounded-lg border border-[#D2E4E8] text-xs sm:text-sm"
                     />
                   </div>
@@ -2269,8 +2674,21 @@ export function AdminDashboard({
                       <button
                         type="button"
                         onClick={async () => {
-                          await api.deleteProduct(prod.id);
-                          await Promise.all([loadAllAdminData(), onCatalogChanged()]);
+                          try {
+                            await api.deleteProduct(prod.id);
+                            setProducts((prev) => prev.filter((p) => p.id !== prod.id));
+                            await onCatalogChanged();
+                            showConfirmPopup(
+                              'Product Deleted',
+                              `"${prod.name}" has been removed from inventory.`
+                            );
+                          } catch (err) {
+                            showConfirmPopup(
+                              'Delete Failed',
+                              err instanceof Error ? err.message : 'Unable to delete product.',
+                              'error'
+                            );
+                          }
                         }}
                         aria-label={`Delete ${prod.name}`}
                         className="p-2 text-[#466369] hover:text-red-700 cursor-pointer"
@@ -3044,8 +3462,21 @@ export function AdminDashboard({
                         <button
                           type="button"
                           onClick={async () => {
-                            await api.deleteCityRate(rate.id);
-                            await Promise.all([loadAllAdminData(), onCityRatesChanged()]);
+                            try {
+                              await api.deleteCityRate(rate.id);
+                              setCityRates((prev) => prev.filter((r) => r.id !== rate.id));
+                              await onCityRatesChanged();
+                              showConfirmPopup(
+                                'City Rate Deleted',
+                                `Removed delivery rate for ${rate.city}.`
+                              );
+                            } catch (err) {
+                              showConfirmPopup(
+                                'Delete Failed',
+                                err instanceof Error ? err.message : 'Unable to delete city rate.',
+                                'error'
+                              );
+                            }
                           }}
                           aria-label={`Delete ${rate.city}`}
                           className="p-1.5 text-[#466369] hover:text-red-700 cursor-pointer align-middle"
@@ -3062,14 +3493,13 @@ export function AdminDashboard({
         </div>
       )}
 
-      {/* TAB 6: AUTOMATED EMAIL NOTIFICATION LOGS */}
+      {/* TAB 6: WHATSAPP & LIVE STATUS NOTIFICATION LOGS */}
       {activeTab === 'emails' && (
         <div className="bg-white rounded-xl border border-[#D2E4E8] p-5 sm:p-6 space-y-4">
           <div>
-            <h2 className="text-base font-semibold text-[#0F292E]">Automated Email Dispatch Audit</h2>
+            <h2 className="text-base font-semibold text-[#0F292E]">WhatsApp &amp; Live Status Alert Audit</h2>
             <p className="text-xs text-[#466369]">
-              Every new order and admin status transition triggers an automated customer email (via SMTP when configured,
-              and recorded here for full auditability).
+              Every new order and admin status transition logs a WhatsApp-linked customer status update for live order tracking.
             </p>
           </div>
 
@@ -3081,13 +3511,14 @@ export function AdminDashboard({
                     {em.order_id} · {em.status_trigger}
                   </span>
                   <span className="font-mono text-[#466369]">
-                    {em.delivery_state === 'sent_smtp' ? 'Delivered via SMTP' : 'Logged Dispatch'} ·{' '}
-                    {new Date(em.created_at).toLocaleString('en-IN')}
+                    WhatsApp Alert · {new Date(em.created_at).toLocaleString('en-IN')}
                   </span>
                 </div>
                 <p className="text-sm font-semibold text-[#0F292E]">{em.subject}</p>
                 <p className="text-xs text-[#466369]">{em.body_preview}</p>
-                <p className="text-xs font-mono text-[#0F292E]">Recipient: {em.recipient_email}</p>
+                <p className="text-xs font-mono text-[#0F292E]">
+                  WhatsApp: {em.recipient_phone || 'Not provided'}
+                </p>
               </div>
             ))}
           </div>
@@ -3095,6 +3526,71 @@ export function AdminDashboard({
       )}
         </div>
       </div>
+
+      {/* Save / Action Confirmation Popup Modal */}
+      {savePopup && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-confirm-popup-title"
+          onClick={() => setSavePopup(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F292E]/45 backdrop-blur-xs p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-2xl border border-[#D2E4E8] shadow-xl p-6 space-y-4 relative"
+          >
+            <button
+              type="button"
+              onClick={() => setSavePopup(null)}
+              aria-label="Close confirmation popup"
+              className="absolute top-4 right-4 w-8 h-8 rounded-lg flex items-center justify-center text-[#466369] hover:text-[#0F292E] hover:bg-[#EDF6F9] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="flex items-start gap-3.5 pr-6">
+              <div
+                className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
+                  savePopup.variant === 'error'
+                    ? 'bg-red-50 border border-red-200 text-red-700'
+                    : 'bg-[#EDF6F9] border border-[#83C5BE] text-[#006D77]'
+                }`}
+              >
+                {savePopup.variant === 'error' ? (
+                  <AlertCircle className="w-5 h-5" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <h3
+                  id="admin-confirm-popup-title"
+                  className="text-lg font-semibold text-[#0F292E]"
+                  style={{ fontFamily: 'var(--font-display)' }}
+                >
+                  {savePopup.title}
+                </h3>
+                <p className="mt-1 text-sm text-[#466369] leading-relaxed">{savePopup.message}</p>
+              </div>
+            </div>
+
+            <div className="pt-2 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setSavePopup(null)}
+                className={`px-6 py-2.5 min-h-[42px] rounded-xl text-sm font-semibold text-white cursor-pointer transition-colors ${
+                  savePopup.variant === 'error'
+                    ? 'bg-red-700 hover:bg-red-800'
+                    : 'bg-[#006D77] hover:bg-[#00575F]'
+                }`}
+              >
+                OK
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -5,7 +5,6 @@ import path from 'path';
 import Database from 'better-sqlite3';
 import dotenv from 'dotenv';
 import express, { NextFunction, Request, Response } from 'express';
-import nodemailer from 'nodemailer';
 import QRCode from 'qrcode';
 import { WebSocket, WebSocketServer } from 'ws';
 
@@ -22,7 +21,16 @@ if (!fs.existsSync(dataDir)) {
 
 const db = new Database(path.join(dataDir, 'store.db'));
 db.pragma('journal_mode = WAL');
+db.pragma('synchronous = NORMAL');
 db.pragma('foreign_keys = ON');
+
+function checkpointDb() {
+  try {
+    db.pragma('wal_checkpoint(PASSIVE)');
+  } catch {
+    // Ignore transient busy checkpoint
+  }
+}
 
 // Initialize SQLite Schema
 db.exec(`
@@ -124,7 +132,8 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS email_notifications (
     id TEXT PRIMARY KEY,
     order_id TEXT NOT NULL,
-    recipient_email TEXT NOT NULL,
+    recipient_email TEXT NOT NULL DEFAULT '',
+    recipient_phone TEXT NOT NULL DEFAULT '',
     subject TEXT NOT NULL,
     body_preview TEXT NOT NULL,
     status_trigger TEXT NOT NULL,
@@ -137,6 +146,68 @@ db.exec(`
     value_json TEXT NOT NULL
   );
 `);
+
+function normalizePhone(raw: string): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length >= 10) return digits.slice(-10);
+  return digits;
+}
+
+// Safe SQLite migrations for phone-based users and WhatsApp notification logs
+const userTableInfo = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string; notnull: number }>;
+const hasPhoneNormalizedCol = userTableInfo.some((c) => c.name === 'phone_normalized');
+const emailIsNotNull = userTableInfo.some((c) => c.name === 'email' && c.notnull === 1);
+if (!hasPhoneNormalizedCol || emailIsNotNull) {
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS users_migrated (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL DEFAULT '',
+        phone TEXT NOT NULL DEFAULT '',
+        phone_normalized TEXT UNIQUE,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'customer',
+        created_at TEXT NOT NULL
+      );
+    `);
+    const oldUsers = db.prepare('SELECT id, name, email, phone, password_hash, role, created_at FROM users').all() as Array<{
+      id: string;
+      name: string;
+      email: string;
+      phone: string;
+      password_hash: string;
+      role: string;
+      created_at: string;
+    }>;
+    const seenPhones = new Set<string>();
+    const insertMigrated = db.prepare(
+      'INSERT INTO users_migrated (id, name, email, phone, phone_normalized, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    for (const u of oldUsers) {
+      const norm = normalizePhone(u.phone);
+      const uniqueNorm = norm.length >= 7 && !seenPhones.has(norm) ? norm : null;
+      if (uniqueNorm) seenPhones.add(uniqueNorm);
+      insertMigrated.run(u.id, u.name, '', u.phone || '', uniqueNorm, u.password_hash, u.role, u.created_at);
+    }
+    db.exec('DROP TABLE users; ALTER TABLE users_migrated RENAME TO users;');
+  })();
+}
+
+const notifCols = (db.prepare('PRAGMA table_info(email_notifications)').all() as Array<{ name: string }>).map(
+  (c) => c.name
+);
+if (!notifCols.includes('recipient_phone')) {
+  db.exec("ALTER TABLE email_notifications ADD COLUMN recipient_phone TEXT NOT NULL DEFAULT ''");
+  db.exec(`
+    UPDATE email_notifications
+    SET recipient_phone = COALESCE(
+      (SELECT customer_phone FROM orders WHERE orders.id = email_notifications.order_id),
+      ''
+    )
+    WHERE recipient_phone = ''
+  `);
+}
 
 const SUPPORTED_PLACEMENTS = [
   'Full Front (12" x 14")',
@@ -321,7 +392,15 @@ function isValidImageUrl(val: unknown): val is string {
   );
 }
 
+const DEFAULT_HERO_IMAGE_URL = '/assets/aistudio/Vastrotam__Saree__Style_and_Gold_6875f4e4.png';
+
 const DEFAULT_FRONTPAGE_CONFIG = {
+  heroImageUrl: DEFAULT_HERO_IMAGE_URL,
+  heroEyebrow: 'Handloom Sarees · Customization · Jewellery',
+  heroTitle: 'Heirloom textiles and custom craft, tailored to every occasion.',
+  heroSubtitle:
+    'Explore pure Varanasi silks, customizable apparel with DTG, puff, embroidery, glitter, and metallic finishes, and handcrafted Kundan jewellery — with instant UPI QR or 25% advance COD checkout.',
+  heroBadgeText: '',
   sectionTitle: 'Featured Collections',
   sectionSubtitle: 'Browse our curated sarees, customizable apparel, and heirloom jewellery.',
   allTabMode: 'featured_first' as 'featured_first' | 'featured_only',
@@ -364,11 +443,20 @@ function getFrontpageConfig() {
     return DEFAULT_FRONTPAGE_CONFIG;
   }
   const parsed = JSON.parse(row.value_json);
-  return {
+  const merged = {
     ...DEFAULT_FRONTPAGE_CONFIG,
     ...parsed,
+    heroImageUrl: isValidImageUrl(parsed.heroImageUrl) ? parsed.heroImageUrl.trim() : DEFAULT_HERO_IMAGE_URL,
+    heroBadgeText: typeof parsed.heroBadgeText === 'string' ? parsed.heroBadgeText : '',
     categoryTabs: sanitizeCategoryTabs(parsed.categoryTabs),
   } as typeof DEFAULT_FRONTPAGE_CONFIG;
+
+  if (parsed.heroImageUrl === undefined) {
+    db.prepare("UPDATE customization_config SET value_json = ? WHERE key = 'frontpage'").run(
+      JSON.stringify(merged)
+    );
+  }
+  return merged;
 }
 
 // Security helpers
@@ -901,7 +989,7 @@ function seedInitialData() {
         null,
         'seed',
         o.customer_name,
-        o.customer_email,
+        '',
         o.customer_phone,
         JSON.stringify(o.address),
         o.city,
@@ -921,33 +1009,56 @@ function seedInitialData() {
     }
 
     db.prepare(`
-      INSERT INTO email_notifications (id, order_id, recipient_email, subject, body_preview, status_trigger, delivery_state, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO email_notifications (id, order_id, recipient_email, recipient_phone, subject, body_preview, status_trigger, delivery_state, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       'mail-seed-1',
       'KZ-1042',
-      'rohan.malhotra@example.com',
+      '',
+      '+91 98112 77390',
       'Vastrotam — Order KZ-1042 is Out for Delivery',
       'Hi Rohan Malhotra, your bespoke order KZ-1042 is now Out for Delivery in Delhi. Remaining COD balance: ₹6,487.',
       'Out for Delivery',
-      'logged_preview',
+      'logged_whatsapp',
       now
     );
   }
 }
 
 seedInitialData();
-// Unify legacy 'mens-printable' and 'embroidery' categories into 'customization'
-db.prepare("UPDATE products SET category = 'customization' WHERE category IN ('mens-printable', 'embroidery')").run();
-db.prepare("UPDATE products SET name = 'Heavyweight Organic Crew Tee', subcategory = 'Custom Tees' WHERE id = 'prod-men-1' AND (name LIKE '%Printable%' OR subcategory LIKE '%Printable%')").run();
-db.prepare("UPDATE products SET name = 'Tailored Linen Resort Overshirt', subcategory = 'Custom Shirts' WHERE id = 'prod-men-2' AND (name LIKE '%Printable%' OR subcategory LIKE '%Printable%')").run();
-db.prepare("UPDATE products SET name = 'Structured Pique Polo', subcategory = 'Custom Polos' WHERE id = 'prod-men-3' AND (name LIKE '%Printable%' OR subcategory LIKE '%Printable%')").run();
-db.prepare("UPDATE products SET name = 'Ivory Bandhgala Kurta', subcategory = 'Custom Kurtas' WHERE id = 'prod-emb-1' AND (name LIKE '%Embroidery%' OR subcategory LIKE '%Embroidery%')").run();
-db.prepare("UPDATE products SET name = 'Chanderi Kurta & Dupatta Set', subcategory = 'Custom Ethnic' WHERE id = 'prod-emb-2' AND (name LIKE '%Embroidery%' OR subcategory LIKE '%Embroidery%')").run();
-db.prepare("UPDATE products SET name = 'Heritage Linen Overshirt Jacket', subcategory = 'Custom Outerwear' WHERE id = 'prod-emb-3' AND (name LIKE '%Embroidery%' OR subcategory LIKE '%Embroidery%')").run();
-db.prepare("UPDATE products SET available_colors = ? WHERE category = 'customization' AND id IN ('prod-men-1','prod-men-2','prod-men-3')").run(
-  JSON.stringify(['Black', 'Cream', 'White', 'Heather Grey', 'Lite Blue', 'Brown', 'Navy', 'Lilac', 'Sage', 'Maroon'])
-);
+
+function hasMigration(name: string): boolean {
+  return Boolean(db.prepare('SELECT value FROM admin_config WHERE key = ?').get(`migration:${name}`));
+}
+
+function markMigration(name: string): void {
+  db.prepare('INSERT OR IGNORE INTO admin_config (key, value) VALUES (?, ?)').run(
+    `migration:${name}`,
+    new Date().toISOString()
+  );
+}
+
+// One-time migration: unify legacy 'mens-printable' and 'embroidery' categories into 'customization'
+if (!hasMigration('legacy_catalog_v1')) {
+  const legacyCount = (
+    db
+      .prepare("SELECT COUNT(*) as cnt FROM products WHERE category IN ('mens-printable', 'embroidery')")
+      .get() as { cnt: number }
+  ).cnt;
+  if (legacyCount > 0) {
+    db.prepare("UPDATE products SET category = 'customization' WHERE category IN ('mens-printable', 'embroidery')").run();
+    db.prepare("UPDATE products SET name = 'Heavyweight Organic Crew Tee', subcategory = 'Custom Tees' WHERE id = 'prod-men-1' AND (name LIKE '%Printable%' OR subcategory LIKE '%Printable%')").run();
+    db.prepare("UPDATE products SET name = 'Tailored Linen Resort Overshirt', subcategory = 'Custom Shirts' WHERE id = 'prod-men-2' AND (name LIKE '%Printable%' OR subcategory LIKE '%Printable%')").run();
+    db.prepare("UPDATE products SET name = 'Structured Pique Polo', subcategory = 'Custom Polos' WHERE id = 'prod-men-3' AND (name LIKE '%Printable%' OR subcategory LIKE '%Printable%')").run();
+    db.prepare("UPDATE products SET name = 'Ivory Bandhgala Kurta', subcategory = 'Custom Kurtas' WHERE id = 'prod-emb-1' AND (name LIKE '%Embroidery%' OR subcategory LIKE '%Embroidery%')").run();
+    db.prepare("UPDATE products SET name = 'Chanderi Kurta & Dupatta Set', subcategory = 'Custom Ethnic' WHERE id = 'prod-emb-2' AND (name LIKE '%Embroidery%' OR subcategory LIKE '%Embroidery%')").run();
+    db.prepare("UPDATE products SET name = 'Heritage Linen Overshirt Jacket', subcategory = 'Custom Outerwear' WHERE id = 'prod-emb-3' AND (name LIKE '%Embroidery%' OR subcategory LIKE '%Embroidery%')").run();
+    db.prepare("UPDATE products SET available_colors = ? WHERE category = 'customization' AND id IN ('prod-men-1','prod-men-2','prod-men-3')").run(
+      JSON.stringify(['Black', 'Cream', 'White', 'Heather Grey', 'Lite Blue', 'Brown', 'Navy', 'Lilac', 'Sage', 'Maroon'])
+    );
+  }
+  markMigration('legacy_catalog_v1');
+}
 
 // Safe column migrations for featured frontpage ordering & promo bubbles
 const existingProductCols = (db.prepare('PRAGMA table_info(products)').all() as Array<{ name: string }>).map((c) => c.name);
@@ -985,33 +1096,37 @@ if (!existingProductCols.includes('image_focal_points_json')) {
   db.exec("ALTER TABLE products ADD COLUMN image_focal_points_json TEXT NOT NULL DEFAULT '[]'");
 }
 
-// Seed default frontpage featured selection & promo bubbles once if none are featured yet
-const featuredCount = (db.prepare('SELECT COUNT(*) as cnt FROM products WHERE is_featured = 1').get() as { cnt: number }).cnt;
-if (featuredCount === 0) {
-  db.prepare(
-    "UPDATE products SET is_featured = 1, featured_order = 1, promo_badge = '15% Off', promo_tone = 'coral', compare_at_price = 17400 WHERE id = 'prod-saree-1'"
-  ).run();
-  db.prepare(
-    "UPDATE products SET is_featured = 1, featured_order = 2, promo_badge = 'Sale', promo_tone = 'teal', compare_at_price = 1800 WHERE id = 'prod-men-1'"
-  ).run();
-  db.prepare(
-    "UPDATE products SET is_featured = 1, featured_order = 3, promo_badge = '10% Off', promo_tone = 'coral', compare_at_price = 5100 WHERE id = 'prod-emb-1'"
-  ).run();
-  db.prepare(
-    "UPDATE products SET is_featured = 1, featured_order = 4, promo_badge = 'Discounted', promo_tone = 'peach', compare_at_price = 8900 WHERE id = 'prod-jewel-1'"
-  ).run();
-  db.prepare(
-    "UPDATE products SET is_featured = 1, featured_order = 5, promo_badge = '20% Off', promo_tone = 'coral', compare_at_price = 11200 WHERE id = 'prod-saree-2'"
-  ).run();
+// One-time seed of default frontpage featured selection & promo bubbles (never re-applied if Admin clears featured items)
+if (!hasMigration('initial_featured_v1')) {
+  const featuredCount = (db.prepare('SELECT COUNT(*) as cnt FROM products WHERE is_featured = 1').get() as { cnt: number }).cnt;
+  if (featuredCount === 0) {
+    db.prepare(
+      "UPDATE products SET is_featured = 1, featured_order = 1, promo_badge = '15% Off', promo_tone = 'coral', compare_at_price = 17400 WHERE id = 'prod-saree-1'"
+    ).run();
+    db.prepare(
+      "UPDATE products SET is_featured = 1, featured_order = 2, promo_badge = 'Sale', promo_tone = 'teal', compare_at_price = 1800 WHERE id = 'prod-men-1'"
+    ).run();
+    db.prepare(
+      "UPDATE products SET is_featured = 1, featured_order = 3, promo_badge = '10% Off', promo_tone = 'coral', compare_at_price = 5100 WHERE id = 'prod-emb-1'"
+    ).run();
+    db.prepare(
+      "UPDATE products SET is_featured = 1, featured_order = 4, promo_badge = 'Discounted', promo_tone = 'peach', compare_at_price = 8900 WHERE id = 'prod-jewel-1'"
+    ).run();
+    db.prepare(
+      "UPDATE products SET is_featured = 1, featured_order = 5, promo_badge = '20% Off', promo_tone = 'coral', compare_at_price = 11200 WHERE id = 'prod-saree-2'"
+    ).run();
+  }
+  markMigration('initial_featured_v1');
 }
 
 getCustomizationConfig();
 getFrontpageConfig();
+checkpointDb();
 
-// Automated Email Notification Service
-async function sendOrderStatusEmail(params: {
+// Automated WhatsApp / Status Notification Service
+async function sendOrderStatusNotification(params: {
   orderId: string;
-  recipientEmail: string;
+  recipientPhone: string;
   customerName: string;
   status: string;
   city: string;
@@ -1019,50 +1134,23 @@ async function sendOrderStatusEmail(params: {
   codBalance: number;
   note?: string;
 }) {
-  const { orderId, recipientEmail, customerName, status, city, totalAmount, codBalance, note } = params;
+  const { orderId, recipientPhone, customerName, status, city, codBalance, note } = params;
   const subject = `Vastrotam — Order ${orderId} Update: ${status}`;
   const codClause = codBalance > 0 ? ` Cash on Delivery balance due at doorstep: ₹${codBalance.toLocaleString('en-IN')}.` : ' Payment settled in full via UPI.';
-  const bodyText = `Hello ${customerName},\n\nYour Vastrotam order ${orderId} for delivery to ${city} has updated to: ${status}.${note ? `\nNote: ${note}` : ''}\n\nOrder Total: ₹${totalAmount.toLocaleString('en-IN')}.${codClause}\n\nTrack your order in real time inside the Vastrotam storefront.\n\nWarm regards,\nVastrotam Atelier`;
-  const bodyPreview = `Hi ${customerName}, order ${orderId} (${city}) is now "${status}".${codClause}`;
+  const bodyPreview = `Hi ${customerName}, order ${orderId} (${city}) is now "${status}".${note ? ` Note: ${note}.` : ''}${codClause}`;
 
-  let deliveryState: 'sent_smtp' | 'logged_preview' = 'logged_preview';
-
-  const smtpHost = process.env.SMTP_HOST;
-  const smtpUser = process.env.SMTP_USER;
-  const smtpPass = process.env.SMTP_PASS;
-
-  if (smtpHost && smtpUser && smtpPass) {
-    try {
-      const transporter = nodemailer.createTransport({
-        host: smtpHost,
-        port: Number(process.env.SMTP_PORT) || 587,
-        secure: Number(process.env.SMTP_PORT) === 465,
-        auth: { user: smtpUser, pass: smtpPass },
-      });
-      await transporter.sendMail({
-        from: process.env.SMTP_FROM || smtpUser,
-        to: recipientEmail,
-        subject,
-        text: bodyText,
-      });
-      deliveryState = 'sent_smtp';
-    } catch (err) {
-      console.error('SMTP send failed, recorded in email log:', err);
-      deliveryState = 'logged_preview';
-    }
-  }
-
-  const logId = `mail-${crypto.randomBytes(6).toString('hex')}`;
+  const deliveryState = 'logged_whatsapp';
+  const logId = `wa-${crypto.randomBytes(6).toString('hex')}`;
   const createdAt = new Date().toISOString();
   db.prepare(`
-    INSERT INTO email_notifications (id, order_id, recipient_email, subject, body_preview, status_trigger, delivery_state, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(logId, orderId, recipientEmail, subject, bodyPreview, status, deliveryState, createdAt);
+    INSERT INTO email_notifications (id, order_id, recipient_email, recipient_phone, subject, body_preview, status_trigger, delivery_state, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(logId, orderId, '', recipientPhone, subject, bodyPreview, status, deliveryState, createdAt);
 
   return {
     id: logId,
     order_id: orderId,
-    recipient_email: recipientEmail,
+    recipient_phone: recipientPhone,
     subject,
     body_preview: bodyPreview,
     status_trigger: status,
@@ -1226,7 +1314,6 @@ function formatOrderRow(row: Record<string, unknown>) {
     id: String(row.id),
     user_id: row.user_id ? String(row.user_id) : null,
     customer_name: String(row.customer_name),
-    customer_email: String(row.customer_email),
     customer_phone: String(row.customer_phone),
     shipping_address: JSON.parse(String(row.shipping_address_json)),
     city: String(row.city),
@@ -1269,15 +1356,17 @@ function lookupCityRate(cityName: string) {
   );
 }
 
-// ---------- Customer Auth Routes ----------
+// ---------- Customer Auth Routes (Phone / WhatsApp Number) ----------
 app.post('/api/auth/register', (req, res) => {
-  const { name, email, phone, password } = req.body || {};
+  const { name, phone, password } = req.body || {};
   if (typeof name !== 'string' || name.trim().length < 2) {
     res.status(400).json({ error: 'Please provide your full name.' });
     return;
   }
-  if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-    res.status(400).json({ error: 'Please provide a valid email address.' });
+  const cleanPhone = typeof phone === 'string' ? phone.trim().slice(0, 24) : '';
+  const phoneNormalized = normalizePhone(cleanPhone);
+  if (phoneNormalized.length < 7 || phoneNormalized.length > 15) {
+    res.status(400).json({ error: 'Please provide a valid WhatsApp / mobile phone number.' });
     return;
   }
   if (typeof password !== 'string' || password.length < 6) {
@@ -1285,23 +1374,21 @@ app.post('/api/auth/register', (req, res) => {
     return;
   }
 
-  const cleanEmail = email.trim().toLowerCase();
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
+  const existing = db.prepare('SELECT id FROM users WHERE phone_normalized = ?').get(phoneNormalized);
   if (existing) {
-    res.status(409).json({ error: 'An account with this email already exists.' });
+    res.status(409).json({ error: 'An account with this WhatsApp / phone number already exists.' });
     return;
   }
 
   const userId = `usr-${crypto.randomBytes(6).toString('hex')}`;
   const cleanName = name.trim().slice(0, 80);
-  const cleanPhone = typeof phone === 'string' ? phone.trim().slice(0, 20) : '';
   const createdAt = new Date().toISOString();
 
   db.prepare(
-    'INSERT INTO users (id, name, email, phone, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-  ).run(userId, cleanName, cleanEmail, cleanPhone, hashPassword(password), 'customer', createdAt);
+    'INSERT INTO users (id, name, email, phone, phone_normalized, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(userId, cleanName, '', cleanPhone, phoneNormalized, hashPassword(password), 'customer', createdAt);
 
-  // Migrate any guest addresses to this user
+  // Migrate any guest addresses & orders to this user
   const guestId = String(req.headers['x-guest-id'] || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
   if (guestId) {
     db.prepare('UPDATE addresses SET owner_key = ? WHERE owner_key = ?').run(`user:${userId}`, `guest:${guestId}`);
@@ -1311,32 +1398,37 @@ app.post('/api/auth/register', (req, res) => {
   const token = createSession(userId, 'customer');
   res.status(201).json({
     token,
-    user: { id: userId, name: cleanName, email: cleanEmail, phone: cleanPhone, role: 'customer' },
+    user: { id: userId, name: cleanName, phone: cleanPhone, role: 'customer' },
   });
 });
 
 app.post('/api/auth/login', (req, res) => {
-  const { email, password } = req.body || {};
-  if (typeof email !== 'string' || typeof password !== 'string') {
-    res.status(400).json({ error: 'Email and password are required.' });
+  const { phone, password } = req.body || {};
+  if (typeof phone !== 'string' || typeof password !== 'string') {
+    res.status(400).json({ error: 'WhatsApp / phone number and password are required.' });
     return;
   }
-  const cleanEmail = email.trim().toLowerCase();
+  const phoneNormalized = normalizePhone(phone);
+  if (phoneNormalized.length < 7) {
+    res.status(400).json({ error: 'Please enter a valid WhatsApp / phone number.' });
+    return;
+  }
+
   const user = db
-    .prepare('SELECT id, name, email, phone, password_hash, role FROM users WHERE email = ?')
-    .get(cleanEmail) as
-    | { id: string; name: string; email: string; phone: string; password_hash: string; role: string }
+    .prepare('SELECT id, name, phone, password_hash, role FROM users WHERE phone_normalized = ?')
+    .get(phoneNormalized) as
+    | { id: string; name: string; phone: string; password_hash: string; role: string }
     | undefined;
 
   if (!user || !verifyPassword(password, user.password_hash)) {
-    res.status(401).json({ error: 'Invalid email or password.' });
+    res.status(401).json({ error: 'Invalid phone number or password.' });
     return;
   }
 
   const token = createSession(user.id, 'customer');
   res.json({
     token,
-    user: { id: user.id, name: user.name, email: user.email, phone: user.phone, role: user.role },
+    user: { id: user.id, name: user.name, phone: user.phone, role: user.role },
   });
 });
 
@@ -1347,7 +1439,7 @@ app.get('/api/auth/me', (req, res) => {
     return;
   }
   const user = db
-    .prepare('SELECT id, name, email, phone, role FROM users WHERE id = ?')
+    .prepare('SELECT id, name, phone, role FROM users WHERE id = ?')
     .get(session.userId) as Record<string, unknown> | undefined;
   if (!user) {
     res.status(401).json({ error: 'Account not found.' });
@@ -1393,6 +1485,7 @@ app.post('/api/admin/bootstrap', (req, res) => {
     return;
   }
   const token = createSession(null, 'admin');
+  checkpointDb();
   res.status(201).json({ token });
 });
 
@@ -1657,18 +1750,16 @@ app.post('/api/checkout/upi-qr', async (req, res) => {
 app.post('/api/orders', async (req, res) => {
   const session = getSessionFromRequest(req);
   const ownerKey = getOwnerKey(req);
-  const { customer_name, customer_email, customer_phone, shipping_address, items, payment_method, upi_ref } =
+  const { customer_name, customer_phone, shipping_address, items, payment_method, upi_ref } =
     req.body || {};
 
+  const cleanPhone = typeof customer_phone === 'string' ? customer_phone.trim().slice(0, 24) : '';
   if (
     typeof customer_name !== 'string' ||
     customer_name.trim().length < 2 ||
-    typeof customer_email !== 'string' ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer_email.trim()) ||
-    typeof customer_phone !== 'string' ||
-    customer_phone.trim().length < 7
+    normalizePhone(cleanPhone).length < 7
   ) {
-    res.status(400).json({ error: 'Valid customer name, email, and phone number are required.' });
+    res.status(400).json({ error: 'Valid customer name and WhatsApp / mobile phone number are required.' });
     return;
   }
 
@@ -1788,8 +1879,8 @@ app.post('/api/orders', async (req, res) => {
         session?.userId || null,
         ownerKey,
         customer_name.trim().slice(0, 80),
-        customer_email.trim().toLowerCase().slice(0, 120),
-        customer_phone.trim().slice(0, 24),
+        '',
+        cleanPhone,
         JSON.stringify(shipping_address),
         cityName,
         JSON.stringify(verifiedItems),
@@ -1810,9 +1901,9 @@ app.post('/api/orders', async (req, res) => {
       return formatOrderRow(savedRow);
     })();
 
-    const emailLog = await sendOrderStatusEmail({
+    const emailLog = await sendOrderStatusNotification({
       orderId: orderResult.id,
-      recipientEmail: orderResult.customer_email,
+      recipientPhone: orderResult.customer_phone,
       customerName: orderResult.customer_name,
       status: orderResult.status,
       city: orderResult.city,
@@ -1822,6 +1913,7 @@ app.post('/api/orders', async (req, res) => {
     });
 
     broadcastOrderEvent('order:created', orderResult, emailLog);
+    checkpointDb();
     res.status(201).json({ order: orderResult, emailLog });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to place order.' });
@@ -1834,12 +1926,17 @@ app.get('/api/orders/my', (req, res) => {
 
   let rows: Record<string, unknown>[];
   if (session?.userId) {
-    const user = db.prepare('SELECT email FROM users WHERE id = ?').get(session.userId) as
-      | { email: string }
+    const user = db.prepare('SELECT phone FROM users WHERE id = ?').get(session.userId) as
+      | { phone: string }
       | undefined;
-    rows = db
-      .prepare('SELECT * FROM orders WHERE user_id = ? OR owner_key = ? OR LOWER(customer_email) = LOWER(?) ORDER BY created_at DESC')
-      .all(session.userId, ownerKey, user?.email || '') as Record<string, unknown>[];
+    const userPhoneNorm = normalizePhone(user?.phone || '');
+    const allRows = db.prepare('SELECT * FROM orders ORDER BY created_at DESC').all() as Record<string, unknown>[];
+    rows = allRows.filter(
+      (r) =>
+        r.user_id === session.userId ||
+        r.owner_key === ownerKey ||
+        (userPhoneNorm.length >= 7 && normalizePhone(String(r.customer_phone || '')) === userPhoneNorm)
+    );
   } else {
     rows = db
       .prepare('SELECT * FROM orders WHERE owner_key = ? ORDER BY created_at DESC')
@@ -1850,25 +1947,44 @@ app.get('/api/orders/my', (req, res) => {
 });
 
 app.get('/api/orders/track/:orderId', (req, res) => {
-  const cleanId = req.params.orderId.trim().toUpperCase();
-  const row = db.prepare('SELECT * FROM orders WHERE UPPER(id) = ?').get(cleanId) as
+  const rawQuery = req.params.orderId.trim();
+  const cleanId = rawQuery.toUpperCase();
+  const exactRow = db.prepare('SELECT * FROM orders WHERE UPPER(id) = ?').get(cleanId) as
     | Record<string, unknown>
     | undefined;
-  if (!row) {
-    res.status(404).json({ error: `No order found with tracking ID ${cleanId}.` });
+
+  let matchedOrders: ReturnType<typeof formatOrderRow>[] = [];
+  if (exactRow) {
+    matchedOrders = [formatOrderRow(exactRow)];
+  } else {
+    const targetPhone = normalizePhone(rawQuery);
+    if (targetPhone.length >= 7) {
+      const allRows = db.prepare('SELECT * FROM orders ORDER BY created_at DESC').all() as Record<string, unknown>[];
+      matchedOrders = allRows
+        .filter((r) => normalizePhone(String(r.customer_phone || '')) === targetPhone)
+        .map(formatOrderRow);
+    }
+  }
+
+  if (matchedOrders.length === 0) {
+    res.status(404).json({
+      error: `No order found for Order ID or WhatsApp number "${rawQuery}".`,
+    });
     return;
   }
 
-  const emails = db
+  const primaryOrder = matchedOrders[0];
+  const notifications = db
     .prepare('SELECT * FROM email_notifications WHERE UPPER(order_id) = ? ORDER BY created_at DESC')
-    .all(cleanId) as Record<string, unknown>[];
+    .all(primaryOrder.id.toUpperCase()) as Record<string, unknown>[];
 
   res.json({
-    order: formatOrderRow(row),
-    emailNotifications: emails.map((e) => ({
+    order: primaryOrder,
+    matchedOrders,
+    emailNotifications: notifications.map((e) => ({
       id: String(e.id),
       order_id: String(e.order_id),
-      recipient_email: String(e.recipient_email),
+      recipient_phone: String(e.recipient_phone || primaryOrder.customer_phone),
       subject: String(e.subject),
       body_preview: String(e.body_preview),
       status_trigger: String(e.status_trigger),
@@ -1902,7 +2018,7 @@ app.get('/api/admin/overview', requireAdmin, (_req, res) => {
   const statusMap = new Map<string, number>();
   const customerMap = new Map<
     string,
-    { name: string; email: string; ordersCount: number; totalSpent: number; lastOrderAt: string }
+    { name: string; phone: string; ordersCount: number; totalSpent: number; lastOrderAt: string }
   >();
 
   for (const order of orders) {
@@ -1926,10 +2042,10 @@ app.get('/api/admin/overview', requireAdmin, (_req, res) => {
       categoryMap[catKey].units += item.quantity;
     }
 
-    const emailKey = order.customer_email.toLowerCase();
-    const cust = customerMap.get(emailKey) || {
+    const phoneKey = normalizePhone(order.customer_phone) || order.customer_name.toLowerCase();
+    const cust = customerMap.get(phoneKey) || {
       name: order.customer_name,
-      email: order.customer_email,
+      phone: order.customer_phone,
       ordersCount: 0,
       totalSpent: 0,
       lastOrderAt: order.created_at,
@@ -1939,7 +2055,7 @@ app.get('/api/admin/overview', requireAdmin, (_req, res) => {
     if (order.created_at > cust.lastOrderAt) {
       cust.lastOrderAt = order.created_at;
     }
-    customerMap.set(emailKey, cust);
+    customerMap.set(phoneKey, cust);
   }
 
   const totalCustomers = customerMap.size;
@@ -2010,9 +2126,9 @@ app.patch('/api/admin/orders/:id/status', requireAdmin, async (req, res) => {
   const updatedRow = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as Record<string, unknown>;
   const formatted = formatOrderRow(updatedRow);
 
-  const emailLog = await sendOrderStatusEmail({
+  const emailLog = await sendOrderStatusNotification({
     orderId: formatted.id,
-    recipientEmail: formatted.customer_email,
+    recipientPhone: formatted.customer_phone,
     customerName: formatted.customer_name,
     status: formatted.status,
     city: formatted.city,
@@ -2022,6 +2138,7 @@ app.patch('/api/admin/orders/:id/status', requireAdmin, async (req, res) => {
   });
 
   broadcastOrderEvent('order:updated', formatted, emailLog);
+  checkpointDb();
   res.json({ order: formatted, emailLog });
 });
 
@@ -2143,6 +2260,7 @@ app.post('/api/admin/products', requireAdmin, (req, res) => {
   );
 
   const row = db.prepare('SELECT * FROM products WHERE id = ?').get(id) as Record<string, unknown>;
+  checkpointDb();
   res.status(201).json({ product: formatProductRow(row) });
 });
 
@@ -2318,6 +2436,7 @@ app.patch('/api/admin/products/:id', requireAdmin, (req, res) => {
   );
 
   const updated = db.prepare('SELECT * FROM products WHERE id = ?').get(id) as Record<string, unknown>;
+  checkpointDb();
   res.json({ product: formatProductRow(updated) });
 });
 
@@ -2326,9 +2445,36 @@ app.get('/api/frontpage-config', (_req, res) => {
 });
 
 app.put('/api/admin/frontpage-config', requireAdmin, (req, res) => {
-  const { sectionTitle, sectionSubtitle, allTabMode, categoryTabs } = req.body || {};
+  const {
+    heroImageUrl,
+    heroEyebrow,
+    heroTitle,
+    heroSubtitle,
+    heroBadgeText,
+    sectionTitle,
+    sectionSubtitle,
+    allTabMode,
+    categoryTabs,
+  } = req.body || {};
   const existing = getFrontpageConfig();
   const sanitized = {
+    heroImageUrl: isValidImageUrl(heroImageUrl)
+      ? heroImageUrl.trim()
+      : existing.heroImageUrl || DEFAULT_HERO_IMAGE_URL,
+    heroEyebrow:
+      typeof heroEyebrow === 'string' && heroEyebrow.trim()
+        ? heroEyebrow.trim().slice(0, 120)
+        : DEFAULT_FRONTPAGE_CONFIG.heroEyebrow,
+    heroTitle:
+      typeof heroTitle === 'string' && heroTitle.trim()
+        ? heroTitle.trim().slice(0, 160)
+        : DEFAULT_FRONTPAGE_CONFIG.heroTitle,
+    heroSubtitle:
+      typeof heroSubtitle === 'string' && heroSubtitle.trim()
+        ? heroSubtitle.trim().slice(0, 320)
+        : DEFAULT_FRONTPAGE_CONFIG.heroSubtitle,
+    heroBadgeText:
+      typeof heroBadgeText === 'string' ? heroBadgeText.trim().slice(0, 140) : existing.heroBadgeText || '',
     sectionTitle:
       typeof sectionTitle === 'string' && sectionTitle.trim()
         ? sectionTitle.trim().slice(0, 80)
@@ -2345,6 +2491,7 @@ app.put('/api/admin/frontpage-config', requireAdmin, (req, res) => {
     "INSERT INTO customization_config (key, value_json) VALUES ('frontpage', ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json"
   ).run(JSON.stringify(sanitized));
 
+  checkpointDb();
   res.json({ config: sanitized });
 });
 
@@ -2385,6 +2532,7 @@ app.put('/api/admin/frontpage-products', requireAdmin, (req, res) => {
     string,
     unknown
   >[];
+  checkpointDb();
   res.json({ products: rows.map(formatProductRow) });
 });
 
@@ -2459,11 +2607,13 @@ app.put('/api/admin/customization-config', requireAdmin, (req, res) => {
     "INSERT INTO customization_config (key, value_json) VALUES ('frontpage', ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json"
   ).run(JSON.stringify(syncedFp));
 
+  checkpointDb();
   res.json({ config: sanitized });
 });
 
 app.delete('/api/admin/products/:id', requireAdmin, (req, res) => {
   db.prepare('DELETE FROM products WHERE id = ?').run(req.params.id);
+  checkpointDb();
   res.json({ ok: true });
 });
 
@@ -2488,6 +2638,7 @@ app.post('/api/admin/city-rates', requireAdmin, (req, res) => {
       String(eta_days || '3–5 days').trim().slice(0, 32),
       existing.id
     );
+    checkpointDb();
     res.json({ id: existing.id });
     return;
   }
@@ -2503,6 +2654,7 @@ app.post('/api/admin/city-rates', requireAdmin, (req, res) => {
     Math.max(0, Math.round(Number(free_above || 5999))),
     String(eta_days || '3–5 days').trim().slice(0, 32)
   );
+  checkpointDb();
   res.status(201).json({ id });
 });
 
@@ -2525,6 +2677,7 @@ app.patch('/api/admin/city-rates/:id', requireAdmin, (req, res) => {
     etaDays,
     id
   );
+  checkpointDb();
   res.json({ ok: true });
 });
 
@@ -2534,13 +2687,43 @@ app.delete('/api/admin/city-rates/:id', requireAdmin, (req, res) => {
     return;
   }
   db.prepare('DELETE FROM city_rates WHERE id = ?').run(req.params.id);
+  checkpointDb();
   res.json({ ok: true });
 });
 
 app.get('/api/admin/emails', requireAdmin, (_req, res) => {
-  const rows = db.prepare('SELECT * FROM email_notifications ORDER BY created_at DESC LIMIT 100').all();
+  const rows = db
+    .prepare(`
+      SELECT
+        n.id,
+        n.order_id,
+        COALESCE(NULLIF(n.recipient_phone, ''), o.customer_phone, '') AS recipient_phone,
+        n.subject,
+        n.body_preview,
+        n.status_trigger,
+        n.delivery_state,
+        n.created_at
+      FROM email_notifications n
+      LEFT JOIN orders o ON o.id = n.order_id
+      ORDER BY n.created_at DESC
+      LIMIT 100
+    `)
+    .all();
   res.json({ emails: rows });
 });
+
+// Flush SQLite WAL cleanly on process exit
+function shutdownGracefully() {
+  try {
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    db.close();
+  } catch {
+    // Ignore close errors
+  }
+  process.exit(0);
+}
+process.on('SIGINT', shutdownGracefully);
+process.on('SIGTERM', shutdownGracefully);
 
 // Vite dev middleware or production static serving
 async function startServer() {

@@ -1,5 +1,5 @@
 import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Search, SlidersHorizontal, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatINR } from '../lib/api';
 import { getImageFocalStyle } from '../lib/imageFocal';
 import {
@@ -120,36 +120,53 @@ function ProductCarouselRow({
   const [activeDot, setActiveDot] = useState(0);
   const [dotCount, setDotCount] = useState(1);
 
-  const updateScrollState = () => {
+  const itemsSignature = items.map((p) => `${p.id}:${p.featured_order}`).join('|');
+
+  const updateScrollState = useCallback(() => {
     const el = carouselRef.current;
     if (!el) return;
     const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    if (maxScroll <= 8) {
+      setCanScrollPrev(false);
+      setCanScrollNext(false);
+      setDotCount(1);
+      setActiveDot(0);
+      return;
+    }
+
     setCanScrollPrev(el.scrollLeft > 8);
     setCanScrollNext(el.scrollLeft < maxScroll - 8);
 
-    const visiblePages = Math.max(1, Math.ceil(el.scrollWidth / Math.max(1, el.clientWidth)));
+    const visiblePages = Math.max(2, Math.ceil((el.scrollWidth - 8) / Math.max(1, el.clientWidth)));
     setDotCount(visiblePages);
-    if (maxScroll <= 0) {
-      setActiveDot(0);
-    } else {
-      const progress = el.scrollLeft / maxScroll;
-      setActiveDot(Math.min(visiblePages - 1, Math.round(progress * (visiblePages - 1))));
-    }
-  };
+    const progress = el.scrollLeft / maxScroll;
+    setActiveDot(Math.min(visiblePages - 1, Math.round(progress * (visiblePages - 1))));
+  }, []);
 
   useEffect(() => {
     if (carouselRef.current) {
       carouselRef.current.scrollTo({ left: 0, behavior: 'auto' });
     }
-    const timer = window.setTimeout(updateScrollState, 40);
+    const timer = window.setTimeout(updateScrollState, 50);
     return () => window.clearTimeout(timer);
-  }, [resetKey, items.length]);
+  }, [resetKey, itemsSignature, updateScrollState]);
 
   useEffect(() => {
+    const el = carouselRef.current;
     const onResize = () => updateScrollState();
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
+
+    let observer: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => updateScrollState());
+      observer.observe(el);
+    }
+
+    return () => {
+      window.removeEventListener('resize', onResize);
+      observer?.disconnect();
+    };
+  }, [updateScrollState]);
 
   const scrollCarousel = (direction: -1 | 1) => {
     const el = carouselRef.current;
@@ -421,6 +438,14 @@ export function ProductCatalog({
   const isSearching = searchQuery.trim().length > 0;
   const showThreeFeaturedCollections = selectedCategory === 'all' && !isSearching;
 
+  const featuredProducts = useMemo(
+    () =>
+      products
+        .filter((p) => p.is_featured)
+        .sort((a, b) => a.featured_order - b.featured_order || b.created_at.localeCompare(a.created_at)),
+    [products]
+  );
+
   const activeTabObj = categoryTabs.find((t) => t.id === selectedCategory);
   const singleTabTitle = isSearching
     ? `Search Results (${products.length})`
@@ -457,7 +482,7 @@ export function ProductCatalog({
               role="tab"
               aria-selected={active}
               onClick={() => onSelectCategory(tab.id)}
-              className={`relative aspect-square w-full max-h-[172px] sm:max-h-[210px] rounded-2xl overflow-hidden text-left transition-all cursor-pointer group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006D77] ${
+              className={`relative aspect-square w-full rounded-2xl overflow-hidden text-left transition-all cursor-pointer group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006D77] ${
                 active
                   ? 'ring-2 ring-[#006D77] ring-offset-2 ring-offset-[#EDF6F9] shadow-md'
                   : 'border border-[#D2E4E8] hover:border-[#006D77]/60 shadow-xs'
@@ -594,7 +619,7 @@ export function ProductCatalog({
         </div>
       )}
 
-      {/* Frontpage: 3 Featured Collections Carousels (Sarees, Jewellery & Customization) */}
+      {/* Frontpage: Admin-curated Featured Picks + Collection Carousels */}
       {!loading && products.length > 0 && showThreeFeaturedCollections && (
         <div className="mt-7 sm:mt-8 space-y-9 sm:space-y-10">
           <div>
@@ -607,29 +632,80 @@ export function ProductCatalog({
             <p className="mt-1 text-xs sm:text-sm text-[#466369]">{frontpageConfig.sectionSubtitle}</p>
           </div>
 
-          {featuredSections.map((sec) => {
-            const catItems = products.filter(
-              (p) => p.category === sec.category || (p.categories && p.categories.includes(sec.category))
-            );
-            if (catItems.length === 0) return null;
-            return (
+          {frontpageConfig.allTabMode === 'featured_only' ? (
+            featuredProducts.length > 0 ? (
               <ProductCarouselRow
-                key={sec.category}
-                title={sec.title}
-                subtitle={sec.subtitle}
-                items={catItems}
-                resetKey={`all-${sec.category}-${frontpageConfig.allTabMode}`}
+                title="Featured Selection"
+                subtitle="Hand-picked pieces arranged by the Vastrotam studio."
+                items={featuredProducts}
+                resetKey={`featured-only-${featuredProducts.map((p) => `${p.id}:${p.featured_order}`).join(',')}`}
                 categoryLabelMap={categoryLabelMap}
-                onViewAll={() => {
-                  onSelectCategory(sec.category);
-                  document.getElementById('catalog-section')?.scrollIntoView({ behavior: 'smooth' });
-                }}
-                viewAllLabel={`View all ${sec.title}`}
                 onOpenProduct={onOpenProduct}
                 onQuickAdd={onQuickAdd}
               />
-            );
-          })}
+            ) : (
+              <div className="bg-white rounded-2xl border border-[#D2E4E8] p-8 text-center space-y-3">
+                <p className="text-base font-semibold text-[#0F292E]" style={{ fontFamily: 'var(--font-display)' }}>
+                  No featured products are selected yet
+                </p>
+                <p className="text-xs sm:text-sm text-[#466369]">
+                  Explore individual collections below or select featured items from the Admin dashboard.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  {categoryTabs
+                    .filter((t) => t.id !== 'all')
+                    .map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => onSelectCategory(t.id)}
+                        className="px-4 py-2 min-h-[40px] rounded-xl bg-[#EDF6F9] border border-[#D2E4E8] text-xs font-semibold text-[#006D77] hover:bg-[#dfeff4] cursor-pointer"
+                      >
+                        Browse {t.label}
+                      </button>
+                    ))}
+                </div>
+              </div>
+            )
+          ) : (
+            <>
+              {featuredProducts.length > 0 && (
+                <ProductCarouselRow
+                  title="Featured Picks"
+                  subtitle="Curated highlights and studio offers ordered for this season."
+                  items={featuredProducts}
+                  resetKey={`featured-first-${featuredProducts.map((p) => `${p.id}:${p.featured_order}`).join(',')}`}
+                  categoryLabelMap={categoryLabelMap}
+                  onOpenProduct={onOpenProduct}
+                  onQuickAdd={onQuickAdd}
+                />
+              )}
+
+              {featuredSections.map((sec) => {
+                const catItems = products.filter(
+                  (p) => p.category === sec.category || (p.categories && p.categories.includes(sec.category))
+                );
+                if (catItems.length === 0) return null;
+                return (
+                  <ProductCarouselRow
+                    key={sec.category}
+                    title={sec.title}
+                    subtitle={sec.subtitle}
+                    items={catItems}
+                    resetKey={`all-${sec.category}-${frontpageConfig.allTabMode}`}
+                    categoryLabelMap={categoryLabelMap}
+                    onViewAll={() => {
+                      onSelectCategory(sec.category);
+                      document.getElementById('catalog-section')?.scrollIntoView({ behavior: 'smooth' });
+                    }}
+                    viewAllLabel={`View all ${sec.title}`}
+                    onOpenProduct={onOpenProduct}
+                    onQuickAdd={onQuickAdd}
+                  />
+                );
+              })}
+            </>
+          )}
         </div>
       )}
 

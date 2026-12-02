@@ -27,7 +27,6 @@ export function ProfileView({
 }: ProfileViewProps) {
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
@@ -42,8 +41,8 @@ export function ProfileView({
     try {
       const res =
         authMode === 'register'
-          ? await api.register({ name, email, phone, password })
-          : await api.login({ email, password });
+          ? await api.register({ name, phone, password })
+          : await api.login({ phone, password });
       setCustomerToken(res.token);
       onUserChange(res.user);
       await Promise.all([onRefreshAddresses(), onRefreshOrders()]);
@@ -124,39 +123,26 @@ export function ProfileView({
 
             <form onSubmit={handleAuthSubmit} className="flex-1 max-w-xl grid grid-cols-1 sm:grid-cols-2 gap-3">
               {authMode === 'register' && (
-                <>
-                  <div>
-                    <label className="block text-xs font-medium text-[#0F292E] mb-1">Full Name</label>
-                    <input
-                      type="text"
-                      required
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="Priya Nair"
-                      className="w-full px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[#0F292E] mb-1">Phone Number</label>
-                    <input
-                      type="tel"
-                      required
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="+91 98XXXXXXXX"
-                      className="w-full px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-sm"
-                    />
-                  </div>
-                </>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#0F292E] mb-1">Full Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Priya Nair"
+                    className="w-full px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-sm"
+                  />
+                </div>
               )}
               <div>
-                <label className="block text-xs font-medium text-[#0F292E] mb-1">Email Address</label>
+                <label className="block text-xs font-medium text-[#0F292E] mb-1">WhatsApp / Phone Number</label>
                 <input
-                  type="email"
+                  type="tel"
                   required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="+91 98XXXXXXXX"
                   className="w-full px-3 py-2.5 rounded-lg border border-[#D2E4E8] text-sm"
                 />
               </div>
@@ -189,7 +175,7 @@ export function ProfileView({
                     ? 'Please wait...'
                     : authMode === 'register'
                       ? 'Create Customer Profile'
-                      : 'Sign In'}
+                      : 'Sign In with Phone'}
                 </button>
               </div>
             </form>
@@ -199,8 +185,8 @@ export function ProfileView({
         <section className="bg-white rounded-xl border border-[#D2E4E8] p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-0.5">
             <p className="text-sm font-semibold text-[#0F292E]">{user.name}</p>
-            <p className="text-xs text-[#466369]">
-              {user.email} {user.phone ? `· ${user.phone}` : ''}
+            <p className="text-xs text-[#466369] font-mono tabular-nums">
+              WhatsApp / Mobile: {user.phone}
             </p>
           </div>
           <p className="text-xs font-mono tabular-nums text-[#006D77]">

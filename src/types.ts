@@ -65,6 +65,11 @@ export interface CategoryTabItem {
 }
 
 export interface FrontpageConfig {
+  heroImageUrl?: string;
+  heroEyebrow?: string;
+  heroTitle?: string;
+  heroSubtitle?: string;
+  heroBadgeText?: string;
   sectionTitle: string;
   sectionSubtitle: string;
   allTabMode: 'featured_first' | 'featured_only';
@@ -150,7 +155,6 @@ export interface SavedAddress {
 export interface UserProfile {
   id: string;
   name: string;
-  email: string;
   phone: string;
   role: 'customer' | 'admin';
 }
@@ -182,7 +186,6 @@ export interface OrderRecord {
   id: string;
   user_id: string | null;
   customer_name: string;
-  customer_email: string;
   customer_phone: string;
   shipping_address: {
     label?: string;
@@ -213,11 +216,11 @@ export interface OrderRecord {
 export interface EmailNotificationLog {
   id: string;
   order_id: string;
-  recipient_email: string;
+  recipient_phone: string;
   subject: string;
   body_preview: string;
   status_trigger: string;
-  delivery_state: 'sent_smtp' | 'logged_preview';
+  delivery_state: string;
   created_at: string;
 }
 
@@ -235,7 +238,7 @@ export interface AdminAnalyticsOverview {
   ordersByStatus: Array<{ status: OrderStatus; count: number }>;
   topCustomers: Array<{
     name: string;
-    email: string;
+    phone: string;
     ordersCount: number;
     totalSpent: number;
     lastOrderAt: string;

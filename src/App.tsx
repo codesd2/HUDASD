@@ -117,6 +117,12 @@ const FALLBACK_CUSTOM_CONFIG: CustomizationConfig = {
 };
 
 const DEFAULT_FRONTPAGE_CONFIG: FrontpageConfig = {
+  heroImageUrl: '/assets/aistudio/Vastrotam__Saree__Style_and_Gold_6875f4e4.png',
+  heroEyebrow: 'Handloom Sarees · Customization · Jewellery',
+  heroTitle: 'Heirloom textiles and custom craft, tailored to every occasion.',
+  heroSubtitle:
+    'Explore pure Varanasi silks, customizable apparel with DTG, puff, embroidery, glitter, and metallic finishes, and handcrafted Kundan jewellery — with instant UPI QR or 25% advance COD checkout.',
+  heroBadgeText: '',
   sectionTitle: 'Featured Collections',
   sectionSubtitle: 'Browse our curated sarees, customizable apparel, and heirloom jewellery.',
   allTabMode: 'featured_first',
@@ -158,9 +164,26 @@ export default function App() {
   const [myOrders, setMyOrders] = useState<OrderRecord[]>([]);
   const [user, setUser] = useState<UserProfile | null>(null);
 
-  const [cart, setCart] = useState<CartItem[]>([]);
+  const [cart, setCart] = useState<CartItem[]>(() => {
+    try {
+      const saved = window.sessionStorage.getItem('vastrotam_cart_v1');
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
   const [cartOpen, setCartOpen] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem('vastrotam_cart_v1', JSON.stringify(cart));
+    } catch {
+      // Ignore storage quota/privacy errors
+    }
+  }, [cart]);
 
   const [trackedOrderId, setTrackedOrderId] = useState<string>('KZ-1042');
   const [wsConnected, setWsConnected] = useState(false);
@@ -251,7 +274,7 @@ export default function App() {
 
           if (msg.type === 'order:updated') {
             const title = `Order ${updated.id} — ${updated.status}`;
-            const body = `Update for ${updated.customer_name} (${updated.city}). Automated email sent to ${updated.customer_email}.`;
+            const body = `Update for ${updated.customer_name} (${updated.city}). WhatsApp update logged for ${updated.customer_phone}.`;
             triggerBrowserPushNotification(title, body);
             setPushToast({ title, body, orderId: updated.id });
           }
@@ -278,9 +301,6 @@ export default function App() {
       ) {
         return false;
       }
-      if (selectedCategory === 'all' && !q && frontpageConfig.allTabMode === 'featured_only' && !p.is_featured) {
-        return false;
-      }
       if (q) {
         return (
           p.name.toLowerCase().includes(q) ||
@@ -296,7 +316,7 @@ export default function App() {
       if (a.featured_order !== b.featured_order) return a.featured_order - b.featured_order;
       return b.created_at.localeCompare(a.created_at);
     });
-  }, [products, selectedCategory, searchQuery, frontpageConfig.allTabMode]);
+  }, [products, selectedCategory, searchQuery]);
 
   const handleOpenProductPage = (product: Product) => {
     setSelectedProduct(product);
@@ -425,6 +445,7 @@ export default function App() {
         {activeView === 'storefront' && (
           <>
             <HeroSection
+              frontpageConfig={frontpageConfig}
               onSelectCategory={handleCategoryJump}
               onOpenCustomProduct={() => {
                 const firstCustomizable = products.find((p) => p.is_customizable);
@@ -507,7 +528,7 @@ export default function App() {
               refreshProducts();
               setPushToast({
                 title: `Order ${order.id} Confirmed`,
-                body: `Automated email dispatched to ${order.customer_email}. Live tracking is now active.`,
+                body: `WhatsApp tracking updates enabled for ${order.customer_phone}. Live tracking is now active.`,
                 orderId: order.id,
               });
             }}
@@ -521,6 +542,7 @@ export default function App() {
             liveOrderUpdate={liveOrderUpdate}
             liveEmailLog={liveEmailLog}
             wsConnected={wsConnected}
+            onOpenProfile={() => setActiveView('profile')}
           />
         )}
 

@@ -75,13 +75,13 @@ export const api = {
   getCustomizationConfig: () => request<{ config: CustomizationConfig }>('/api/customization-config'),
   getFrontpageConfig: () => request<{ config: FrontpageConfig }>('/api/frontpage-config'),
 
-  // Customer Auth
-  register: (payload: { name: string; email: string; phone: string; password: string }) =>
+  // Customer Auth (Phone / WhatsApp Number)
+  register: (payload: { name: string; phone: string; password: string }) =>
     request<{ token: string; user: UserProfile }>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  login: (payload: { email: string; password: string }) =>
+  login: (payload: { phone: string; password: string }) =>
     request<{ token: string; user: UserProfile }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -133,7 +133,6 @@ export const api = {
     ),
   createOrder: (payload: {
     customer_name: string;
-    customer_email: string;
     customer_phone: string;
     shipping_address: SavedAddress | {
       label?: string;
@@ -161,9 +160,9 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getMyOrders: () => request<{ orders: OrderRecord[] }>('/api/orders/my'),
-  trackOrder: (orderId: string) =>
-    request<{ order: OrderRecord; emailNotifications: EmailNotificationLog[] }>(
-      `/api/orders/track/${encodeURIComponent(orderId)}`
+  trackOrder: (orderIdOrWhatsapp: string) =>
+    request<{ order: OrderRecord; matchedOrders?: OrderRecord[]; emailNotifications: EmailNotificationLog[] }>(
+      `/api/orders/track/${encodeURIComponent(orderIdOrWhatsapp)}`
     ),
 
   // Admin
