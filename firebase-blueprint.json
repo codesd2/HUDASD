@@ -1,0 +1,508 @@
+{
+  "entities": {
+    "CustomizationSettings": {
+      "title": "CustomizationSettings",
+      "description": "Global storefront customization techniques, garment placements, colour swatches, fabrics, categories, subcategories, and sizes.",
+      "type": "object",
+      "properties": {
+        "techniques": {
+          "type": "array",
+          "description": "Active and inactive customization techniques with surcharges."
+        },
+        "placements": {
+          "type": "array",
+          "description": "Supported garment print/embroidery placement labels."
+        },
+        "colors": {
+          "type": "array",
+          "description": "Garment colour swatch names and hex codes."
+        },
+        "fabrics": {
+          "type": "array",
+          "description": "Selectable fabric and material presets."
+        },
+        "categories": {
+          "type": "array",
+          "description": "Storefront category definitions (slug, label, image_url)."
+        },
+        "subcategories": {
+          "type": "array",
+          "description": "Storefront subcategory tags."
+        },
+        "sizes": {
+          "type": "array",
+          "description": "Selectable garment and jewellery sizes."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "techniques",
+        "placements",
+        "colors",
+        "fabrics",
+        "categories",
+        "subcategories",
+        "sizes",
+        "updatedAt"
+      ]
+    },
+    "FrontpageSettings": {
+      "title": "FrontpageSettings",
+      "description": "Hero showcase image, copy, section titles, Featured Collections mode, and square category tabs.",
+      "type": "object",
+      "properties": {
+        "heroImageUrl": {
+          "type": "string",
+          "maxLength": 450000,
+          "description": "Hero showcase image path, HTTPS URL, or compressed JPEG data URL."
+        },
+        "heroEyebrow": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "heroTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "heroSubtitle": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "heroBadgeText": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "sectionTitle": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "sectionSubtitle": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "allTabMode": {
+          "type": "string",
+          "enum": ["featured_first", "featured_only"]
+        },
+        "categoryTabs": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "heroImageUrl",
+        "heroEyebrow",
+        "heroTitle",
+        "heroSubtitle",
+        "heroBadgeText",
+        "sectionTitle",
+        "sectionSubtitle",
+        "allTabMode",
+        "categoryTabs",
+        "updatedAt"
+      ]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Storefront product catalog item with multi-image gallery, focal points, categories, sizes, colours, and featured/promo metadata.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "slug": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "categories": {
+          "type": "array"
+        },
+        "subcategory": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "price": {
+          "type": "number"
+        },
+        "compare_at_price": {
+          "type": "number"
+        },
+        "stock": {
+          "type": "number"
+        },
+        "image_url": {
+          "type": "string",
+          "maxLength": 450000
+        },
+        "images": {
+          "type": "array"
+        },
+        "image_focal_point": {
+          "type": "object"
+        },
+        "image_focal_points": {
+          "type": "array"
+        },
+        "is_customizable": {
+          "type": "boolean"
+        },
+        "customization_type": {
+          "type": "string",
+          "enum": ["none", "print", "embroidery"]
+        },
+        "available_sizes": {
+          "type": "array"
+        },
+        "available_colors": {
+          "type": "array"
+        },
+        "show_color": {
+          "type": "boolean"
+        },
+        "show_size": {
+          "type": "boolean"
+        },
+        "fabric_or_material": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "is_featured": {
+          "type": "boolean"
+        },
+        "featured_order": {
+          "type": "number"
+        },
+        "promo_badge": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "promo_tone": {
+          "type": "string",
+          "enum": ["coral", "teal", "peach"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "created_at": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "slug",
+        "category",
+        "categories",
+        "subcategory",
+        "description",
+        "price",
+        "stock",
+        "image_url",
+        "images",
+        "image_focal_point",
+        "image_focal_points",
+        "is_customizable",
+        "customization_type",
+        "available_sizes",
+        "available_colors",
+        "show_color",
+        "show_size",
+        "fabric_or_material",
+        "is_featured",
+        "featured_order",
+        "promo_badge",
+        "promo_tone",
+        "active",
+        "created_at",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CityRate": {
+      "title": "CityRate",
+      "description": "City-specific delivery fees, free shipping thresholds, and ETAs.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "state": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "delivery_fee": {
+          "type": "number"
+        },
+        "free_above": {
+          "type": "number"
+        },
+        "eta_days": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "city",
+        "state",
+        "delivery_fee",
+        "free_above",
+        "eta_days",
+        "active",
+        "updatedAt"
+      ]
+    },
+    "OrderRecord": {
+      "title": "OrderRecord",
+      "description": "Admin-persisted customer order record containing PII and fulfillment history.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customer_name": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "customer_phone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "shipping_address": {
+          "type": "object"
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "items": {
+          "type": "array"
+        },
+        "subtotal": {
+          "type": "number"
+        },
+        "delivery_fee": {
+          "type": "number"
+        },
+        "total_amount": {
+          "type": "number"
+        },
+        "payment_method": {
+          "type": "string",
+          "enum": ["upi_full", "advance_cod"]
+        },
+        "advance_paid": {
+          "type": "number"
+        },
+        "cod_balance": {
+          "type": "number"
+        },
+        "upi_ref": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Order Placed",
+            "Crafting & Quality Check",
+            "Packed & Dispatched",
+            "Out for Delivery",
+            "Delivered",
+            "Cancelled"
+          ]
+        },
+        "status_history": {
+          "type": "array"
+        },
+        "created_at": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updated_at": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "customer_name",
+        "customer_phone",
+        "shipping_address",
+        "city",
+        "items",
+        "subtotal",
+        "delivery_fee",
+        "total_amount",
+        "payment_method",
+        "advance_paid",
+        "cod_balance",
+        "upi_ref",
+        "status",
+        "status_history",
+        "created_at",
+        "updated_at",
+        "updatedAt"
+      ]
+    },
+    "WhatsappLog": {
+      "title": "WhatsappLog",
+      "description": "Admin-persisted WhatsApp order status notification log.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "order_id": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "recipient_phone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "body_preview": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "status_trigger": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "delivery_state": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "created_at": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "order_id",
+        "recipient_phone",
+        "subject",
+        "body_preview",
+        "status_trigger",
+        "delivery_state",
+        "created_at",
+        "createdAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized store administrator record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/customization_settings/{docId}": {
+      "schema": { "$ref": "#/entities/CustomizationSettings" },
+      "description": "Stores global customization configuration at docId 'global'."
+    },
+    "/frontpage_settings/{docId}": {
+      "schema": { "$ref": "#/entities/FrontpageSettings" },
+      "description": "Stores frontpage hero and carousel configuration at docId 'frontpage'."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Storefront catalog products."
+    },
+    "/city_rates/{rateId}": {
+      "schema": { "$ref": "#/entities/CityRate" },
+      "description": "City delivery rates and ETA rules."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderRecord" },
+      "description": "Admin-archived customer orders (strict PII protection)."
+    },
+    "/whatsapp_logs/{logId}": {
+      "schema": { "$ref": "#/entities/WhatsappLog" },
+      "description": "Admin-archived WhatsApp status alert logs (strict PII protection)."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized store admin UIDs."
+    }
+  }
+}

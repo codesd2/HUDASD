@@ -224,6 +224,12 @@ export const api = {
       useAdmin: true,
     }),
   getAdminOrders: () => request<{ orders: OrderRecord[] }>('/api/admin/orders', { useAdmin: true }),
+  restoreAdminOrders: (orders: OrderRecord[]) =>
+    request<{ restored: number }>('/api/admin/restore-orders', {
+      method: 'POST',
+      body: JSON.stringify({ orders }),
+      useAdmin: true,
+    }),
   updateOrderStatus: (id: string, status: OrderStatus, note: string) =>
     request<{ order: OrderRecord; emailLog: EmailNotificationLog }>(
       `/api/admin/orders/${encodeURIComponent(id)}/status`,

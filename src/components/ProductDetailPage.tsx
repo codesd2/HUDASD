@@ -154,6 +154,22 @@ export function ProductDetailPage({
     }
   }, [showColor, displayColorSwatches, selectedColor]);
 
+  useEffect(() => {
+    if (activeTechniques.length > 0 && !activeTechniques.some((t) => t.name === activeTechniqueName)) {
+      setActiveTechniqueName(activeTechniques[0].name);
+    }
+  }, [activeTechniques, activeTechniqueName]);
+
+  useEffect(() => {
+    setSizeQuantities((prev) => {
+      const next: Record<string, number> = {};
+      product.available_sizes.forEach((s, idx) => {
+        next[s] = typeof prev[s] === 'number' ? prev[s] : idx === 0 && Object.keys(prev).length === 0 ? 1 : 0;
+      });
+      return next;
+    });
+  }, [product.available_sizes]);
+
   const selectedTechnique =
     activeTechniques.find((t) => t.name === activeTechniqueName) || activeTechniques[0];
 

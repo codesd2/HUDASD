@@ -15,6 +15,13 @@ import { CatalogTab, ProductCatalog } from './components/ProductCatalog';
 import { ProductDetailPage } from './components/ProductDetailPage';
 import { ProfileView } from './components/ProfileView';
 import { api, formatINR } from './lib/api';
+import { DEFAULT_CUSTOMIZATION_CONFIG, DEFAULT_FRONTPAGE_CONFIG } from './lib/defaults';
+import {
+  fetchCityRatesFromFirestore,
+  fetchCustomizationConfigFromFirestore,
+  fetchFrontpageConfigFromFirestore,
+  fetchProductsFromFirestore,
+} from './lib/storeDb';
 import { connectOrderSocket, triggerBrowserPushNotification } from './lib/wsClient';
 import {
   CartItem,
@@ -30,126 +37,6 @@ import {
   UserProfile,
 } from './types';
 
-const FALLBACK_CUSTOM_CONFIG: CustomizationConfig = {
-  techniques: [
-    { id: 'tech-dtg', name: 'DTG', surcharge: 250, description: 'Direct-to-garment high-resolution print', active: true },
-    { id: 'tech-puff', name: 'Puff Print', surcharge: 350, description: '3D raised tactile puff-ink print', active: true },
-    { id: 'tech-embroidery', name: 'Embroidery', surcharge: 500, description: 'Precision stitched embroidery finish', active: true },
-    { id: 'tech-glitter', name: 'Glitter Print', surcharge: 390, description: 'Sparkle-flake heat-cured print', active: true },
-    { id: 'tech-metallic', name: 'Metallic Print', surcharge: 420, description: 'Mirror-sheen metallic foil finish', active: true },
-  ],
-  placements: [
-    'Full Front (12" x 14")',
-    'Medium Front (8" x 8")',
-    'Center Chest (5" x 5")',
-    'Right Chest (5" x 5")',
-    'Left Chest (5" x 5")',
-    'Across Chest (4" x 12")',
-    'Right Vertical (5" x 14")',
-    'Left Vertical (5" x 14")',
-    'Front Bottom Right (5" x 6")',
-    'Front Bottom Left (5" x 6")',
-    'Full Back (12" x 14")',
-    'Medium Back (8" x 8")',
-    'Locker Patch Area (4" x 4")',
-    'Across Shoulders (4" x 14")',
-  ],
-  colors: [
-    { name: 'Black', hex: '#1C1C1E' },
-    { name: 'Cream', hex: '#F3ECE1' },
-    { name: 'White', hex: '#FFFFFF' },
-    { name: 'Heather Grey', hex: '#C7C9CC' },
-    { name: 'Lite Blue', hex: '#B4C7E7' },
-    { name: 'Brown', hex: '#5C3A21' },
-    { name: 'Navy', hex: '#1F2A44' },
-    { name: 'Lilac', hex: '#C8B6E2' },
-    { name: 'Sage', hex: '#6B7565' },
-    { name: 'Maroon', hex: '#6E1D2B' },
-    { name: 'Deep Teal', hex: '#006D77' },
-    { name: 'Terracotta', hex: '#E29578' },
-  ],
-  fabrics: ['260 GSM Combed Organic Cotton', '100% Pre-Washed Flax Linen'],
-  categories: [
-    {
-      slug: 'sarees',
-      label: 'Sarees',
-      image_url: '/src/assets/images/product_banarasi_saree_1795444899339.jpg',
-    },
-    {
-      slug: 'customization',
-      label: 'Customization',
-      image_url: '/src/assets/images/product_mens_printable_1795444900163.jpg',
-    },
-    {
-      slug: 'jewellery',
-      label: 'Jewellery',
-      image_url: '/src/assets/images/product_heirloom_jewellery_1795444899445.jpg',
-    },
-  ],
-  subcategories: [
-    'Banarasi Silk',
-    'Chanderi & Organza',
-    'Custom Tees',
-    'Custom Shirts',
-    'Custom Polos',
-    'Custom Kurtas',
-    'Custom Ethnic',
-    'Custom Outerwear',
-    'Kundan & Bridal',
-    'Temple Jewellery',
-    'Meenakari',
-  ],
-  sizes: [
-    'Standard (5.5m + Blouse)',
-    'XS',
-    'S',
-    'M',
-    'L',
-    'XL',
-    'XXL',
-    '3XL',
-    'Free Size',
-    '2.4',
-    '2.6',
-    '2.8',
-    'Adjustable',
-  ],
-};
-
-const DEFAULT_FRONTPAGE_CONFIG: FrontpageConfig = {
-  heroImageUrl: '/assets/aistudio/Vastrotam__Saree__Style_and_Gold_6875f4e4.png',
-  heroEyebrow: 'Handloom Sarees · Customization · Jewellery',
-  heroTitle: 'Heirloom textiles and custom craft, tailored to every occasion.',
-  heroSubtitle:
-    'Explore pure Varanasi silks, customizable apparel with DTG, puff, embroidery, glitter, and metallic finishes, and handcrafted Kundan jewellery — with instant UPI QR or 25% advance COD checkout.',
-  heroBadgeText: '',
-  sectionTitle: 'Featured Collections',
-  sectionSubtitle: 'Browse our curated sarees, customizable apparel, and heirloom jewellery.',
-  allTabMode: 'featured_first',
-  categoryTabs: [
-    {
-      id: 'all',
-      label: 'All Collections',
-      image_url: '/src/assets/images/hero_kora_zari_1795444899389.jpg',
-    },
-    {
-      id: 'sarees',
-      label: 'Sarees',
-      image_url: '/src/assets/images/product_banarasi_saree_1795444899339.jpg',
-    },
-    {
-      id: 'customization',
-      label: 'Customization',
-      image_url: '/src/assets/images/product_mens_printable_1795444900163.jpg',
-    },
-    {
-      id: 'jewellery',
-      label: 'Jewellery',
-      image_url: '/src/assets/images/product_heirloom_jewellery_1795444899445.jpg',
-    },
-  ],
-};
-
 export default function App() {
   const [activeView, setActiveView] = useState<AppView>('storefront');
   const [products, setProducts] = useState<Product[]>([]);
@@ -158,7 +45,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
 
   const [cityRates, setCityRates] = useState<CityRate[]>([]);
-  const [customConfig, setCustomConfig] = useState<CustomizationConfig>(FALLBACK_CUSTOM_CONFIG);
+  const [customConfig, setCustomConfig] = useState<CustomizationConfig>(DEFAULT_CUSTOMIZATION_CONFIG);
   const [frontpageConfig, setFrontpageConfig] = useState<FrontpageConfig>(DEFAULT_FRONTPAGE_CONFIG);
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
   const [myOrders, setMyOrders] = useState<OrderRecord[]>([]);
@@ -194,9 +81,16 @@ export default function App() {
   const refreshProducts = useCallback(async () => {
     setLoadingProducts(true);
     try {
-      const res = await api.getProducts();
-      setProducts(res.products);
-      setSelectedProduct((prev) => (prev ? res.products.find((p) => p.id === prev.id) || prev : null));
+      const list = await fetchProductsFromFirestore(false);
+      setProducts(list);
+      setSelectedProduct((prev) => (prev ? list.find((p) => p.id === prev.id) || prev : null));
+    } catch {
+      try {
+        const res = await api.getProducts();
+        setProducts(res.products);
+      } catch {
+        // Ignore transient errors
+      }
     } finally {
       setLoadingProducts(false);
     }
@@ -204,28 +98,43 @@ export default function App() {
 
   const refreshCityRates = useCallback(async () => {
     try {
-      const res = await api.getCityRates();
-      setCityRates(res.rates);
+      const rates = await fetchCityRatesFromFirestore(false);
+      setCityRates(rates);
     } catch {
-      // Ignore transient errors
+      try {
+        const res = await api.getCityRates();
+        setCityRates(res.rates);
+      } catch {
+        // Ignore transient errors
+      }
     }
   }, []);
 
   const refreshCustomConfig = useCallback(async () => {
     try {
-      const res = await api.getCustomizationConfig();
-      setCustomConfig(res.config);
+      const cfg = await fetchCustomizationConfigFromFirestore();
+      setCustomConfig(cfg);
     } catch {
-      // Ignore transient errors
+      try {
+        const res = await api.getCustomizationConfig();
+        setCustomConfig(res.config);
+      } catch {
+        // Ignore transient errors
+      }
     }
   }, []);
 
   const refreshFrontpageConfig = useCallback(async () => {
     try {
-      const res = await api.getFrontpageConfig();
-      setFrontpageConfig(res.config);
+      const cfg = await fetchFrontpageConfigFromFirestore();
+      setFrontpageConfig(cfg);
     } catch {
-      // Ignore transient errors
+      try {
+        const res = await api.getFrontpageConfig();
+        setFrontpageConfig(res.config);
+      } catch {
+        // Ignore transient errors
+      }
     }
   }, []);
 

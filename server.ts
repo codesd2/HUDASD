@@ -12,6 +12,211 @@ dotenv.config();
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
+const PRIMARY_ADMIN_EMAIL = 'itssanjaydutta@gmail.com';
+
+interface FirebaseAppletConfig {
+  projectId: string;
+  firestoreDatabaseId: string;
+}
+
+const firebaseConfig: FirebaseAppletConfig | null = (() => {
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as Partial<FirebaseAppletConfig>;
+      if (parsed.projectId && parsed.firestoreDatabaseId) {
+        return {
+          projectId: parsed.projectId,
+          firestoreDatabaseId: parsed.firestoreDatabaseId,
+        };
+      }
+    }
+  } catch {
+    // Fallback gracefully to local SQLite
+  }
+  return null;
+})();
+
+function fromFirestoreValue(val: unknown): unknown {
+  if (!val || typeof val !== 'object') return null;
+  const v = val as Record<string, unknown>;
+  if ('nullValue' in v) return null;
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('timestampValue' in v) return String(v.timestampValue);
+  if ('stringValue' in v) return String(v.stringValue);
+  if ('arrayValue' in v) {
+    const arr = (v.arrayValue as { values?: unknown[] } | undefined)?.values;
+    return Array.isArray(arr) ? arr.map(fromFirestoreValue) : [];
+  }
+  if ('mapValue' in v) {
+    const fields = (v.mapValue as { fields?: Record<string, unknown> } | undefined)?.fields || {};
+    const out: Record<string, unknown> = {};
+    for (const [k, fv] of Object.entries(fields)) {
+      out[k] = fromFirestoreValue(fv);
+    }
+    return out;
+  }
+  return null;
+}
+
+function decodeFirestoreFields(fields?: Record<string, unknown>): Record<string, unknown> | null {
+  if (!fields || typeof fields !== 'object') return null;
+  const out: Record<string, unknown> = {};
+  for (const [k, fv] of Object.entries(fields)) {
+    out[k] = fromFirestoreValue(fv);
+  }
+  return out;
+}
+
+async function fetchFirestoreDocument(
+  docPath: string,
+  bearerToken?: string
+): Promise<Record<string, unknown> | null> {
+  if (!firebaseConfig) return null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${encodeURIComponent(firebaseConfig.firestoreDatabaseId)}/documents/${docPath}`;
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+    const res = await fetch(url, { headers, signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const json = (await res.json()) as { fields?: Record<string, unknown> };
+    return decodeFirestoreFields(json.fields);
+  } catch {
+    return null;
+  }
+}
+
+async function fetchFirestoreActiveCityRates(): Promise<Array<Record<string, unknown>> | null> {
+  if (!firebaseConfig) return null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${encodeURIComponent(firebaseConfig.firestoreDatabaseId)}/documents:runQuery`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'city_rates' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'active' },
+              op: 'EQUAL',
+              value: { booleanValue: true },
+            },
+          },
+        },
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<{ document?: { fields?: Record<string, unknown> } }>;
+    const decoded = rows
+      .map((r) => decodeFirestoreFields(r.document?.fields))
+      .filter((d): d is Record<string, unknown> => Boolean(d));
+    return decoded.length > 0 ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+let cachedFirebaseCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  if (!forceRefresh && cachedFirebaseCerts && Date.now() < cachedFirebaseCerts.expiresAt) {
+    return cachedFirebaseCerts.certs;
+  }
+  const res = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!res.ok) {
+    throw new Error('Unable to fetch Firebase verification certificates.');
+  }
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : 3600_000;
+  const certs = (await res.json()) as Record<string, string>;
+  cachedFirebaseCerts = {
+    certs,
+    expiresAt: Date.now() + Math.max(60_000, maxAgeMs),
+  };
+  return certs;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T {
+  const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
+  return JSON.parse(Buffer.from(padded, 'base64').toString('utf-8')) as T;
+}
+
+async function verifyFirebaseAdminToken(token: string): Promise<{ uid: string; email: string } | null> {
+  if (!firebaseConfig) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+
+  try {
+    const [headerSeg, payloadSeg, sigSeg] = parts;
+    const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerSeg);
+    if (header.alg !== 'RS256' || !header.kid) return null;
+
+    const payload = decodeBase64UrlJson<{
+      aud?: string;
+      iss?: string;
+      exp?: number;
+      iat?: number;
+      sub?: string;
+      email?: string;
+      email_verified?: boolean;
+    }>(payloadSeg);
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      payload.aud !== firebaseConfig.projectId ||
+      payload.iss !== `https://securetoken.google.com/${firebaseConfig.projectId}` ||
+      typeof payload.exp !== 'number' ||
+      payload.exp <= nowSec ||
+      typeof payload.iat !== 'number' ||
+      payload.iat > nowSec + 300 ||
+      !payload.sub ||
+      payload.email_verified !== true ||
+      !payload.email
+    ) {
+      return null;
+    }
+
+    let certs = await getFirebasePublicCerts(false);
+    let cert = certs[header.kid];
+    if (!cert) {
+      certs = await getFirebasePublicCerts(true);
+      cert = certs[header.kid];
+    }
+    if (!cert) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerSeg}.${payloadSeg}`);
+    verifier.end();
+    const sigBuf = Buffer.from(sigSeg.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    if (!verifier.verify(cert, sigBuf)) return null;
+
+    if (payload.email.toLowerCase() === PRIMARY_ADMIN_EMAIL.toLowerCase()) {
+      return { uid: payload.sub, email: payload.email };
+    }
+
+    // Also allow admins explicitly listed in /admins/{uid}
+    const adminDoc = await fetchFirestoreDocument(`admins/${encodeURIComponent(payload.sub)}`, token);
+    if (adminDoc && adminDoc.role === 'admin') {
+      return { uid: payload.sub, email: payload.email };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 // Ensure data directory exists for SQLite
 const dataDir = path.resolve(process.cwd(), 'data');
@@ -330,15 +535,13 @@ function getCustomizationConfig() {
       ? parsed.categories
       : ((changed = true), DEFAULT_CUSTOMIZATION_CONFIG.categories);
 
-  const subcategories =
-    Array.isArray(parsed.subcategories) && parsed.subcategories.length > 0
-      ? parsed.subcategories
-      : ((changed = true), DEFAULT_CUSTOMIZATION_CONFIG.subcategories);
+  const subcategories = Array.isArray(parsed.subcategories)
+    ? parsed.subcategories
+    : DEFAULT_CUSTOMIZATION_CONFIG.subcategories;
 
-  const sizes =
-    Array.isArray(parsed.sizes) && parsed.sizes.length > 0
-      ? parsed.sizes
-      : ((changed = true), DEFAULT_CUSTOMIZATION_CONFIG.sizes);
+  const sizes = Array.isArray(parsed.sizes)
+    ? parsed.sizes
+    : DEFAULT_CUSTOMIZATION_CONFIG.sizes;
 
   const merged = {
     ...DEFAULT_CUSTOMIZATION_CONFIG,
@@ -517,13 +720,24 @@ function getSessionFromRequest(req: Request): { userId: string | null; role: str
   return { userId: row.user_id, role: row.role };
 }
 
-function requireAdmin(req: Request, res: Response, next: NextFunction): void {
+async function requireAdmin(req: Request, res: Response, next: NextFunction): Promise<void> {
   const session = getSessionFromRequest(req);
-  if (!session || session.role !== 'admin') {
-    res.status(401).json({ error: 'Admin authentication required.' });
+  if (session && session.role === 'admin') {
+    next();
     return;
   }
-  next();
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token) {
+      const fbAdmin = await verifyFirebaseAdminToken(token);
+      if (fbAdmin) {
+        next();
+        return;
+      }
+    }
+  }
+  res.status(401).json({ error: 'Admin authentication required.' });
 }
 
 function getOwnerKey(req: Request): string {
@@ -1791,6 +2005,29 @@ app.post('/api/orders', async (req, res) => {
   }
 
   try {
+    // Read canonical catalog, customization surcharges & city rates from Firestore first (falls back to SQLite)
+    const uniqueProdIds = Array.from(
+      new Set(
+        items
+          .map((it: { product_id?: unknown }) => String(it?.product_id || '').trim())
+          .filter((id: string) => /^[a-zA-Z0-9_-]+$/.test(id))
+      )
+    );
+    const hasCustomItem = items.some((it: { customization?: unknown }) => Boolean(it?.customization));
+    const [fsProductsList, fsCustomCfg, fsCityRates] = await Promise.all([
+      Promise.all(
+        uniqueProdIds.map(async (pid) => [pid, await fetchFirestoreDocument(`products/${encodeURIComponent(pid)}`)] as const)
+      ),
+      hasCustomItem ? fetchFirestoreDocument('customization_settings/global') : Promise.resolve(null),
+      fetchFirestoreActiveCityRates(),
+    ]);
+    const fsProductMap = new Map<string, Record<string, unknown>>();
+    for (const [pid, docData] of fsProductsList) {
+      if (docData && docData.active !== false) {
+        fsProductMap.set(pid, docData);
+      }
+    }
+
     const orderResult = db.transaction(() => {
       let subtotal = 0;
       const verifiedItems: Array<Record<string, unknown>> = [];
@@ -1802,9 +2039,11 @@ app.post('/api/orders', async (req, res) => {
           throw new Error('Invalid item quantity.');
         }
 
-        const prod = db.prepare('SELECT * FROM products WHERE id = ? AND active = 1').get(productId) as
+        const fsProd = fsProductMap.get(productId);
+        const sqliteProd = db.prepare('SELECT * FROM products WHERE id = ? AND active = 1').get(productId) as
           | Record<string, unknown>
           | undefined;
+        const prod = fsProd || sqliteProd;
         if (!prod) {
           throw new Error(`Product ${productId} is no longer available.`);
         }
@@ -1813,14 +2052,16 @@ app.post('/api/orders', async (req, res) => {
         }
 
         let surcharge = 0;
-        if (item.customization && prod.is_customizable) {
-          const cfg = getCustomizationConfig();
+        if (item.customization && Boolean(prod.is_customizable)) {
+          const cfgTechniques = Array.isArray(fsCustomCfg?.techniques)
+            ? (fsCustomCfg.techniques as Array<{ name?: string; surcharge?: number; active?: boolean }>)
+            : getCustomizationConfig().techniques;
           const techName = String(item.customization.technique || '');
-          const matchedTech = cfg.techniques.find(
-            (t) => t.active && t.name.toLowerCase() === techName.toLowerCase()
+          const matchedTech = cfgTechniques.find(
+            (t) => t.active !== false && String(t.name || '').toLowerCase() === techName.toLowerCase()
           );
           if (matchedTech) {
-            surcharge = Number(matchedTech.surcharge);
+            surcharge = Number(matchedTech.surcharge || 0);
           } else if (item.customization.kind === 'embroidery') {
             surcharge = 500;
           } else {
@@ -1831,10 +2072,10 @@ app.post('/api/orders', async (req, res) => {
         const unitPrice = Number(prod.price) + surcharge;
         subtotal += unitPrice * qty;
 
-        db.prepare('UPDATE products SET stock = stock - ? WHERE id = ?').run(qty, productId);
+        db.prepare('UPDATE products SET stock = MAX(0, stock - ?) WHERE id = ?').run(qty, productId);
 
         verifiedItems.push({
-          product_id: String(prod.id),
+          product_id: String(prod.id || productId),
           name: String(prod.name),
           category: String(prod.category),
           image_url: String(prod.image_url),
@@ -1847,7 +2088,19 @@ app.post('/api/orders', async (req, res) => {
       }
 
       const cityName = String(shipping_address.city).trim();
-      const matchedRate = lookupCityRate(cityName);
+      const matchedRate = (() => {
+        if (fsCityRates && fsCityRates.length > 0) {
+          const exactFs = fsCityRates.find(
+            (r) => String(r.city || '').trim().toLowerCase() === cityName.toLowerCase()
+          );
+          if (exactFs) return exactFs;
+          const fallbackFs = fsCityRates.find((r) =>
+            String(r.city || '').toLowerCase().includes('standard')
+          );
+          if (fallbackFs) return fallbackFs;
+        }
+        return lookupCityRate(cityName);
+      })();
       const deliveryFee =
         subtotal >= Number(matchedRate.free_above) ? 0 : Number(matchedRate.delivery_fee);
       const totalAmount = subtotal + deliveryFee;
@@ -2083,6 +2336,50 @@ app.get('/api/admin/overview', requireAdmin, (_req, res) => {
 app.get('/api/admin/orders', requireAdmin, (_req, res) => {
   const rows = db.prepare('SELECT * FROM orders ORDER BY created_at DESC').all() as Record<string, unknown>[];
   res.json({ orders: rows.map(formatOrderRow) });
+});
+
+app.post('/api/admin/restore-orders', requireAdmin, (req, res) => {
+  const incoming = Array.isArray(req.body?.orders) ? req.body.orders : [];
+  let restored = 0;
+  const insertStmt = db.prepare(`
+    INSERT OR IGNORE INTO orders (
+      id, user_id, owner_key, customer_name, customer_email, customer_phone,
+      shipping_address_json, city, items_json, subtotal, delivery_fee, total_amount,
+      payment_method, advance_paid, cod_balance, upi_ref, status, status_history_json,
+      created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const tx = db.transaction(() => {
+    for (const o of incoming) {
+      if (!o || typeof o.id !== 'string') continue;
+      const result = insertStmt.run(
+        o.id,
+        o.user_id || null,
+        'restored',
+        String(o.customer_name || ''),
+        '',
+        String(o.customer_phone || ''),
+        JSON.stringify(o.shipping_address || {}),
+        String(o.city || ''),
+        JSON.stringify(Array.isArray(o.items) ? o.items : []),
+        Number(o.subtotal || 0),
+        Number(o.delivery_fee || 0),
+        Number(o.total_amount || 0),
+        o.payment_method === 'upi_full' ? 'upi_full' : 'advance_cod',
+        Number(o.advance_paid || 0),
+        Number(o.cod_balance || 0),
+        String(o.upi_ref || ''),
+        String(o.status || 'Order Placed'),
+        JSON.stringify(Array.isArray(o.status_history) ? o.status_history : []),
+        String(o.created_at || new Date().toISOString()),
+        String(o.updated_at || new Date().toISOString())
+      );
+      if (result.changes > 0) restored += 1;
+    }
+  });
+  tx();
+  if (restored > 0) checkpointDb();
+  res.json({ restored });
 });
 
 app.patch('/api/admin/orders/:id/status', requireAdmin, async (req, res) => {

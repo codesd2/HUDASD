@@ -20,9 +20,40 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import {
+  onAuthStateChanged,
+  onIdTokenChanged,
+  signInWithPopup,
+  signOut,
+  User as FirebaseUser,
+} from 'firebase/auth';
 import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
-import { api, formatINR, getAdminToken, setAdminToken } from '../lib/api';
+import { formatINR, setAdminToken } from '../lib/api';
+import { api } from '../lib/api';
+import { DEFAULT_CATEGORY_TABS, DEFAULT_FRONTPAGE_CONFIG } from '../lib/defaults';
+import { auth, googleProvider, PRIMARY_ADMIN_EMAIL } from '../lib/firebase';
 import { DEFAULT_FOCAL_POINT, getImageFocalStyle, normalizeFocalPoint } from '../lib/imageFocal';
+import {
+  checkAdminAccess,
+  computeAdminOverviewFromData,
+  createProductInFirestore,
+  deleteCityRateFromFirestore,
+  deleteProductFromFirestore,
+  ensureFirestoreSeeded,
+  fetchCityRatesFromFirestore,
+  fetchCustomizationConfigFromFirestore,
+  fetchFrontpageConfigFromFirestore,
+  fetchProductsFromFirestore,
+  normalizeHexColor,
+  saveCityRateInFirestore,
+  saveCustomizationConfigToFirestore,
+  saveFrontpageConfigToFirestore,
+  saveFrontpageProductsInFirestore,
+  syncOrdersAndLogsWithFirestore,
+  updateCityRateInFirestore,
+  updateOrderStatusInFirestore,
+  updateProductInFirestore,
+} from '../lib/storeDb';
 import {
   AdminAnalyticsOverview,
   CatalogTab,
@@ -53,29 +84,6 @@ type AdminTab = 'analytics' | 'frontpage' | 'orders' | 'inventory' | 'customizat
 
 const BUBBLE_PRESETS = ['', 'Sale', 'Discounted', '10% Off', '15% Off', '20% Off', '25% Off', '30% Off'];
 
-const DEFAULT_CATEGORY_TABS: CategoryTabItem[] = [
-  {
-    id: 'all',
-    label: 'All Collections',
-    image_url: '/src/assets/images/hero_kora_zari_1795444899389.jpg',
-  },
-  {
-    id: 'sarees',
-    label: 'Sarees',
-    image_url: '/src/assets/images/product_banarasi_saree_1795444899339.jpg',
-  },
-  {
-    id: 'customization',
-    label: 'Customization',
-    image_url: '/src/assets/images/product_mens_printable_1795444900163.jpg',
-  },
-  {
-    id: 'jewellery',
-    label: 'Jewellery',
-    image_url: '/src/assets/images/product_heirloom_jewellery_1795444899445.jpg',
-  },
-];
-
 const TAB_IMAGE_PRESETS = [
   { label: 'Vastrotam Saree, Style & Gold', url: '/assets/aistudio/Vastrotam__Saree__Style_and_Gold_6875f4e4.png' },
   { label: 'Vastrotam 3-Panel Showcase', url: '/assets/aistudio/Vastrotam__Tradition_in_Every_Detail_95beda48.png' },
@@ -86,7 +94,7 @@ const TAB_IMAGE_PRESETS = [
   { label: 'Embroidery Craft', url: '/src/assets/images/product_custom_embroidery_1795444899545.jpg' },
 ];
 
-function compressImageToDataUrl(file: File, maxDim = 720): Promise<string> {
+function compressImageToDataUrl(file: File, maxDim = 720, maxChars = 160_000): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Failed to read image file.'));
@@ -94,19 +102,38 @@ function compressImageToDataUrl(file: File, maxDim = 720): Promise<string> {
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid image file.'));
       img.onload = () => {
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
+        const renderAt = (targetDim: number, quality: number) => {
+          const scale = Math.min(1, targetDim / Math.max(img.width, img.height));
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return null;
+          ctx.drawImage(img, 0, 0, w, h);
+          return canvas.toDataURL('image/jpeg', quality);
+        };
+
+        for (const dim of [maxDim, Math.min(maxDim, 600), Math.min(maxDim, 460)]) {
+          for (const q of [0.84, 0.72, 0.58, 0.45]) {
+            const candidate = renderAt(dim, q);
+            if (!candidate) {
+              reject(new Error('Canvas not supported.'));
+              return;
+            }
+            if (candidate.length <= maxChars) {
+              resolve(candidate);
+              return;
+            }
+          }
+        }
+        const fallback = renderAt(420, 0.4);
+        if (!fallback) {
           reject(new Error('Canvas not supported.'));
           return;
         }
-        ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL('image/jpeg', 0.84));
+        resolve(fallback);
       };
       if (typeof reader.result === 'string') {
         img.src = reader.result;
@@ -135,14 +162,11 @@ export function AdminDashboard({
   liveOrderEvent,
 }: AdminDashboardProps) {
   const [authChecking, setAuthChecking] = useState(true);
-  const [authStatus, setAuthStatus] = useState<{ envConfigured: boolean; configured: boolean }>({
-    envConfigured: false,
-    configured: false,
-  });
-  const [authenticated, setAuthenticated] = useState(() => Boolean(getAdminToken()));
-  const [passcodeInput, setPasscodeInput] = useState('');
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(() => auth.currentUser);
+  const [isAuthorizedAdmin, setIsAuthorizedAdmin] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const authenticated = Boolean(firebaseUser && isAuthorizedAdmin);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('analytics');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -152,18 +176,8 @@ export function AdminDashboard({
   const [cityRates, setCityRates] = useState<CityRate[]>([]);
   const [emails, setEmails] = useState<EmailNotificationLog[]>([]);
   const [customConfig, setCustomConfig] = useState<CustomizationConfig | null>(null);
-  const [frontpageConfig, setFrontpageConfig] = useState<FrontpageConfig>({
-    heroImageUrl: '/assets/aistudio/Vastrotam__Saree__Style_and_Gold_6875f4e4.png',
-    heroEyebrow: 'Handloom Sarees · Customization · Jewellery',
-    heroTitle: 'Heirloom textiles and custom craft, tailored to every occasion.',
-    heroSubtitle:
-      'Explore pure Varanasi silks, customizable apparel with DTG, puff, embroidery, glitter, and metallic finishes, and handcrafted Kundan jewellery — with instant UPI QR or 25% advance COD checkout.',
-    heroBadgeText: '',
-    sectionTitle: 'Featured Collections',
-    sectionSubtitle: 'Browse our curated sarees, customizable apparel, and heirloom jewellery.',
-    allTabMode: 'featured_first',
-    categoryTabs: DEFAULT_CATEGORY_TABS,
-  });
+  const [savedCustomConfigJson, setSavedCustomConfigJson] = useState('');
+  const [frontpageConfig, setFrontpageConfig] = useState<FrontpageConfig>(DEFAULT_FRONTPAGE_CONFIG);
   const [frontpageDrafts, setFrontpageDrafts] = useState<
     Record<
       string,
@@ -260,155 +274,226 @@ export function AdminDashboard({
   const [newFabricPreset, setNewFabricPreset] = useState('');
 
   useEffect(() => {
-    api
-      .getAdminAuthStatus()
-      .then((res) => setAuthStatus(res))
-      .finally(() => setAuthChecking(false));
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (!user) {
+        setAdminToken(null);
+        setIsAuthorizedAdmin(false);
+        setAuthChecking(false);
+        return;
+      }
+      try {
+        const ok = await checkAdminAccess();
+        if (ok) {
+          const token = await user.getIdToken();
+          setAdminToken(token);
+          setIsAuthorizedAdmin(true);
+          setAuthError('');
+        } else {
+          setAdminToken(null);
+          setIsAuthorizedAdmin(false);
+        }
+      } catch {
+        setAdminToken(null);
+        setIsAuthorizedAdmin(false);
+      } finally {
+        setAuthChecking(false);
+      }
+    });
+
+    const unsubToken = onIdTokenChanged(auth, async (user) => {
+      if (user) {
+        const token = await user.getIdToken().catch(() => null);
+        if (token) setAdminToken(token);
+      } else {
+        setAdminToken(null);
+      }
+    });
+
+    return () => {
+      unsubAuth();
+      unsubToken();
+    };
+  }, []);
+
+  const populateProductDrafts = useCallback((prodList: Product[]) => {
+    const fpDrafts: Record<
+      string,
+      {
+        is_featured: boolean;
+        featured_order: number;
+        promo_badge: string;
+        promo_tone: PromoTone;
+        compare_at_price: string;
+      }
+    > = {};
+    prodList.forEach((p, idx) => {
+      fpDrafts[p.id] = {
+        is_featured: Boolean(p.is_featured),
+        featured_order: p.featured_order < 999 ? p.featured_order : idx + 1,
+        promo_badge: p.promo_badge || '',
+        promo_tone: p.promo_tone || 'coral',
+        compare_at_price: p.compare_at_price ? String(p.compare_at_price) : '',
+      };
+    });
+    setFrontpageDrafts(fpDrafts);
+
+    const pEdits: Record<
+      string,
+      {
+        name: string;
+        description: string;
+        images: string[];
+        focal_points: ImageFocalPoint[];
+        categories: string[];
+        subcategories: string[];
+        fabrics: string[];
+        sizes: string[];
+        colors: string[];
+        show_color: boolean;
+        show_size: boolean;
+        price: string;
+        compare_at_price: string;
+        stock: string;
+        promo_badge: string;
+      }
+    > = {};
+    for (const p of prodList) {
+      const parsedCats =
+        Array.isArray(p.categories) && p.categories.length > 0 ? p.categories : [p.category];
+      const parsedSubs = p.subcategory
+        ? p.subcategory
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+      const parsedFabrics = p.fabric_or_material
+        ? p.fabric_or_material
+            .split(',')
+            .map((f) => f.trim())
+            .filter(Boolean)
+        : [];
+      const parsedImages =
+        Array.isArray(p.images) && p.images.length > 0
+          ? p.images
+          : p.image_url
+            ? [p.image_url]
+            : [];
+      const parsedFocals = parsedImages.map((_, idx) =>
+        normalizeFocalPoint(
+          p.image_focal_points?.[idx] ?? (idx === 0 ? p.image_focal_point : DEFAULT_FOCAL_POINT)
+        )
+      );
+      pEdits[p.id] = {
+        name: p.name,
+        description: p.description,
+        images: parsedImages,
+        focal_points: parsedFocals,
+        categories: parsedCats,
+        subcategories: parsedSubs,
+        fabrics: parsedFabrics,
+        sizes: p.available_sizes,
+        colors: p.available_colors,
+        show_color: p.show_color !== false,
+        show_size: p.show_size !== false,
+        price: String(p.price),
+        compare_at_price: p.compare_at_price ? String(p.compare_at_price) : '',
+        stock: String(p.stock),
+        promo_badge: p.promo_badge || '',
+      };
+    }
+    setProdEdits(pEdits);
+  }, []);
+
+  const populateRateEdits = useCallback((ratesList: CityRate[]) => {
+    const rEdits: Record<string, { delivery_fee: string; free_above: string; eta_days: string }> = {};
+    for (const r of ratesList) {
+      rEdits[r.id] = {
+        delivery_fee: String(r.delivery_fee),
+        free_above: String(r.free_above),
+        eta_days: r.eta_days,
+      };
+    }
+    setRateEdits(rEdits);
   }, []);
 
   const loadAllAdminData = useCallback(async () => {
     setLoadingData(true);
     try {
-      const [ov, ordRes, prodRes, rateRes, mailRes, cfgRes, fpRes] = await Promise.all([
-        api.getAdminOverview(),
-        api.getAdminOrders(),
-        api.getAdminProducts(),
-        api.getCityRates(),
-        api.getAdminEmails(),
-        api.getCustomizationConfig(),
-        api.getFrontpageConfig(),
+      const [ordRes, mailRes] = await Promise.all([
+        api.getAdminOrders().catch(() => ({ orders: [] as OrderRecord[] })),
+        api.getAdminEmails().catch(() => ({ emails: [] as EmailNotificationLog[] })),
       ]);
-      setOverview(ov);
-      setOrders(ordRes.orders);
-      setProducts(prodRes.products);
-      setCityRates(rateRes.rates);
-      setEmails(mailRes.emails);
-      setCustomConfig(cfgRes.config);
-      setFrontpageConfig(fpRes.config);
 
-      const fpDrafts: Record<
-        string,
-        {
-          is_featured: boolean;
-          featured_order: number;
-          promo_badge: string;
-          promo_tone: PromoTone;
-          compare_at_price: string;
-        }
-      > = {};
-      prodRes.products.forEach((p, idx) => {
-        fpDrafts[p.id] = {
-          is_featured: Boolean(p.is_featured),
-          featured_order: p.featured_order < 999 ? p.featured_order : idx + 1,
-          promo_badge: p.promo_badge || '',
-          promo_tone: p.promo_tone || 'coral',
-          compare_at_price: p.compare_at_price ? String(p.compare_at_price) : '',
-        };
-      });
-      setFrontpageDrafts(fpDrafts);
+      await ensureFirestoreSeeded(ordRes.orders, mailRes.emails);
+
+      const [fsCustomCfg, fsFrontpageCfg, fsProducts, fsRates, syncRes] = await Promise.all([
+        fetchCustomizationConfigFromFirestore(),
+        fetchFrontpageConfigFromFirestore(),
+        fetchProductsFromFirestore(true),
+        fetchCityRatesFromFirestore(true),
+        syncOrdersAndLogsWithFirestore(ordRes.orders, mailRes.emails),
+      ]);
+
+      if (syncRes.restoredForServer.length > 0) {
+        api.restoreAdminOrders(syncRes.restoredForServer).catch(() => {});
+      }
+
+      setCustomConfig(fsCustomCfg);
+      setSavedCustomConfigJson(JSON.stringify(fsCustomCfg));
+      setFrontpageConfig(fsFrontpageCfg);
+      setProducts(fsProducts);
+      setCityRates(fsRates);
+      setOrders(syncRes.orders);
+      setEmails(syncRes.logs);
+      setOverview(computeAdminOverviewFromData(syncRes.orders, fsProducts, fsCustomCfg.categories));
+
+      populateProductDrafts(fsProducts);
+      populateRateEdits(fsRates);
 
       const sDrafts: Record<string, OrderStatus> = {};
-      for (const o of ordRes.orders) sDrafts[o.id] = o.status;
+      for (const o of syncRes.orders) sDrafts[o.id] = o.status;
       setStatusDrafts(sDrafts);
 
-      const rEdits: Record<string, { delivery_fee: string; free_above: string; eta_days: string }> = {};
-      for (const r of rateRes.rates) {
-        rEdits[r.id] = {
-          delivery_fee: String(r.delivery_fee),
-          free_above: String(r.free_above),
-          eta_days: r.eta_days,
-        };
-      }
-      setRateEdits(rEdits);
-
-      const pEdits: Record<
-        string,
-        {
-          name: string;
-          description: string;
-          images: string[];
-          focal_points: ImageFocalPoint[];
-          categories: string[];
-          subcategories: string[];
-          fabrics: string[];
-          sizes: string[];
-          colors: string[];
-          show_color: boolean;
-          show_size: boolean;
-          price: string;
-          compare_at_price: string;
-          stock: string;
-          promo_badge: string;
-        }
-      > = {};
-      for (const p of prodRes.products) {
-        const parsedCats =
-          Array.isArray(p.categories) && p.categories.length > 0 ? p.categories : [p.category];
-        const parsedSubs = p.subcategory
-          ? p.subcategory
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean)
-          : [];
-        const parsedFabrics = p.fabric_or_material
-          ? p.fabric_or_material
-              .split(',')
-              .map((f) => f.trim())
-              .filter(Boolean)
-          : [];
-        const parsedImages =
-          Array.isArray(p.images) && p.images.length > 0
-            ? p.images
-            : p.image_url
-              ? [p.image_url]
-              : [];
-        const parsedFocals = parsedImages.map((_, idx) =>
-          normalizeFocalPoint(
-            p.image_focal_points?.[idx] ?? (idx === 0 ? p.image_focal_point : DEFAULT_FOCAL_POINT)
-          )
-        );
-        pEdits[p.id] = {
-          name: p.name,
-          description: p.description,
-          images: parsedImages,
-          focal_points: parsedFocals,
-          categories: parsedCats,
-          subcategories: parsedSubs,
-          fabrics: parsedFabrics,
-          sizes: p.available_sizes,
-          colors: p.available_colors,
-          show_color: p.show_color !== false,
-          show_size: p.show_size !== false,
-          price: String(p.price),
-          compare_at_price: p.compare_at_price ? String(p.compare_at_price) : '',
-          stock: String(p.stock),
-          promo_badge: p.promo_badge || '',
-        };
-      }
-      setProdEdits(pEdits);
+      await Promise.all([
+        onCatalogChanged(),
+        onCityRatesChanged(),
+        onCustomizationConfigChanged(),
+        onFrontpageConfigChanged(),
+      ]);
     } catch (err) {
-      if (err instanceof Error && err.message.includes('Admin authentication')) {
-        setAdminToken(null);
-        setAuthenticated(false);
-      }
+      setAuthError(err instanceof Error ? err.message : 'Unable to load store data.');
     } finally {
       setLoadingData(false);
     }
-  }, []);
+  }, [
+    onCatalogChanged,
+    onCityRatesChanged,
+    onCustomizationConfigChanged,
+    onFrontpageConfigChanged,
+    populateProductDrafts,
+    populateRateEdits,
+  ]);
 
   const loadLiveOrderUpdates = useCallback(async () => {
     try {
-      const [ov, ordRes, mailRes] = await Promise.all([
-        api.getAdminOverview(),
-        api.getAdminOrders(),
-        api.getAdminEmails(),
+      const [ordRes, mailRes] = await Promise.all([
+        api.getAdminOrders().catch(() => ({ orders: [] as OrderRecord[] })),
+        api.getAdminEmails().catch(() => ({ emails: [] as EmailNotificationLog[] })),
       ]);
-      setOverview(ov);
-      setOrders(ordRes.orders);
-      setEmails(mailRes.emails);
+      const syncRes = await syncOrdersAndLogsWithFirestore(ordRes.orders, mailRes.emails);
+      setOrders(syncRes.orders);
+      setEmails(syncRes.logs);
+      setOverview(
+        computeAdminOverviewFromData(
+          syncRes.orders,
+          products,
+          customConfig?.categories || []
+        )
+      );
       setStatusDrafts((prev) => {
         const next: Record<string, OrderStatus> = { ...prev };
-        for (const o of ordRes.orders) {
+        for (const o of syncRes.orders) {
           if (!next[o.id]) next[o.id] = o.status;
         }
         return next;
@@ -416,7 +501,7 @@ export function AdminDashboard({
     } catch {
       // Ignore transient live order refresh failures
     }
-  }, []);
+  }, [customConfig?.categories, products]);
 
   useEffect(() => {
     if (authenticated) {
@@ -439,23 +524,59 @@ export function AdminDashboard({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [savePopup]);
 
-  const handleAuthSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const handleGoogleSignIn = async () => {
     setAuthError('');
     setAuthSubmitting(true);
     try {
-      const res = authStatus.configured
-        ? await api.loginAdmin(passcodeInput)
-        : await api.bootstrapAdmin(passcodeInput);
-      setAdminToken(res.token);
-      setAuthenticated(true);
-      setPasscodeInput('');
-      setAuthStatus((prev) => ({ ...prev, configured: true }));
+      const cred = await signInWithPopup(auth, googleProvider);
+      const ok = await checkAdminAccess();
+      if (!ok) {
+        setAdminToken(null);
+        setIsAuthorizedAdmin(false);
+        setAuthError(
+          `Signed in as ${cred.user.email || 'unknown account'}, which does not have admin permission. Sign in with ${PRIMARY_ADMIN_EMAIL}.`
+        );
+      } else {
+        const token = await cred.user.getIdToken();
+        setAdminToken(token);
+        setIsAuthorizedAdmin(true);
+      }
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to verify passcode.');
+      setAuthError(err instanceof Error ? err.message : 'Unable to complete Google Sign-In.');
     } finally {
       setAuthSubmitting(false);
     }
+  };
+
+  const handleSwitchGoogleAccount = async () => {
+    setAuthError('');
+    setAuthSubmitting(true);
+    try {
+      await signOut(auth);
+      setAdminToken(null);
+      setIsAuthorizedAdmin(false);
+      const cred = await signInWithPopup(auth, googleProvider);
+      const ok = await checkAdminAccess();
+      if (!ok) {
+        setAuthError(
+          `Signed in as ${cred.user.email || 'unknown account'}, which is not an authorized store admin.`
+        );
+      } else {
+        const token = await cred.user.getIdToken();
+        setAdminToken(token);
+        setIsAuthorizedAdmin(true);
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to switch Google account.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleAdminSignOut = async () => {
+    await signOut(auth).catch(() => {});
+    setAdminToken(null);
+    setIsAuthorizedAdmin(false);
   };
 
   const showToast = (msg: string) => {
@@ -519,6 +640,16 @@ export function AdminDashboard({
     return map;
   }, [customConfig?.categories]);
 
+  const isCustomDirty = useMemo(
+    () =>
+      Boolean(
+        customConfig &&
+          savedCustomConfigJson &&
+          JSON.stringify(customConfig) !== savedCustomConfigJson
+      ),
+    [customConfig, savedCustomConfigJson]
+  );
+
   if (authChecking) {
     return (
       <div className="max-w-md mx-auto px-4 py-16 text-center text-sm text-[#466369]">
@@ -530,39 +661,28 @@ export function AdminDashboard({
   if (!authenticated) {
     return (
       <div className="max-w-md mx-auto px-4 py-12 sm:py-16">
-        <form
-          onSubmit={handleAuthSubmit}
-          className="bg-white rounded-2xl border border-[#D2E4E8] p-6 sm:p-8 space-y-5 shadow-xs"
-        >
+        <div className="bg-white rounded-2xl border border-[#D2E4E8] p-6 sm:p-8 space-y-5 shadow-xs">
           <div className="w-11 h-11 rounded-xl bg-[#EDF6F9] border border-[#D2E4E8] flex items-center justify-center text-[#006D77]">
             <Lock className="w-5 h-5" aria-hidden="true" />
           </div>
 
           <div>
             <h1 className="text-xl font-semibold text-[#0F292E]" style={{ fontFamily: 'var(--font-display)' }}>
-              {authStatus.configured ? 'Admin Dashboard Sign-In' : 'Set Up Admin Access'}
+              Admin Dashboard Sign-In
             </h1>
             <p className="mt-1.5 text-sm text-[#466369] leading-relaxed">
-              {authStatus.configured
-                ? 'Enter your store admin passcode to manage inventory, customization options, city delivery rates, analytics, and live dispatches.'
-                : 'No admin passcode is configured yet. Create your first-run admin passcode (stored securely hashed on the server) to lock and manage the dashboard.'}
+              Sign in with your authorized Google account to permanently save customization options, inventory, frontpage settings, city rates, and order updates in cloud storage.
             </p>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[#0F292E] mb-1.5">
-              {authStatus.configured ? 'Admin Passcode' : 'Create Admin Passcode (min 6 chars)'}
-            </label>
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={passcodeInput}
-              onChange={(e) => setPasscodeInput(e.target.value)}
-              placeholder="Enter passcode"
-              className="w-full px-3.5 py-2.5 min-h-[44px] rounded-lg border border-[#D2E4E8] text-sm"
-            />
-          </div>
+          {firebaseUser && !isAuthorizedAdmin && (
+            <div className="p-3.5 rounded-xl bg-[#FFDDD2]/45 border border-[#E29578] text-xs text-[#0F292E] space-y-1">
+              <p className="font-semibold">Signed in as: {firebaseUser.email || 'Unknown user'}</p>
+              <p className="text-[#466369]">
+                This Google account is not on the store admin allowlist ({PRIMARY_ADMIN_EMAIL}).
+              </p>
+            </div>
+          )}
 
           {authError && (
             <p role="alert" className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
@@ -570,18 +690,36 @@ export function AdminDashboard({
             </p>
           )}
 
-          <button
-            type="submit"
-            disabled={authSubmitting}
-            className="w-full py-3 min-h-[44px] rounded-lg bg-[#006D77] text-white text-sm font-semibold hover:bg-[#00575F] disabled:opacity-60 cursor-pointer"
-          >
-            {authSubmitting
-              ? 'Verifying...'
-              : authStatus.configured
-                ? 'Unlock Admin Dashboard'
-                : 'Claim & Unlock Admin Dashboard'}
-          </button>
-        </form>
+          {firebaseUser && !isAuthorizedAdmin ? (
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                disabled={authSubmitting}
+                onClick={handleSwitchGoogleAccount}
+                className="flex-1 py-3 min-h-[44px] rounded-lg bg-[#006D77] text-white text-sm font-semibold hover:bg-[#00575F] disabled:opacity-60 cursor-pointer"
+              >
+                {authSubmitting ? 'Connecting...' : 'Switch Google Account'}
+              </button>
+              <button
+                type="button"
+                disabled={authSubmitting}
+                onClick={handleAdminSignOut}
+                className="px-4 py-3 min-h-[44px] rounded-lg border border-[#D2E4E8] text-sm font-semibold text-[#0F292E] hover:bg-[#EDF6F9] cursor-pointer"
+              >
+                Sign Out
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={authSubmitting}
+              onClick={handleGoogleSignIn}
+              className="w-full py-3 min-h-[44px] rounded-lg bg-[#006D77] text-white text-sm font-semibold hover:bg-[#00575F] disabled:opacity-60 cursor-pointer"
+            >
+              {authSubmitting ? 'Signing in...' : 'Sign in with Google'}
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -591,6 +729,7 @@ export function AdminDashboard({
     const note = noteDrafts[orderId] || '';
     try {
       const res = await api.updateOrderStatus(orderId, nextStatus, note);
+      await updateOrderStatusInFirestore(res.order, res.emailLog);
       setNoteDrafts((prev) => ({ ...prev, [orderId]: '' }));
       setOrders((prev) => prev.map((o) => (o.id === orderId ? res.order : o)));
       await loadLiveOrderUpdates();
@@ -709,7 +848,7 @@ export function AdminDashboard({
       const cleanedFocals = cleanedImages.map((_, idx) =>
         normalizeFocalPoint(newProdFocalPoints[idx] ?? DEFAULT_FOCAL_POINT)
       );
-      await api.createProduct({
+      const created = await createProductInFirestore({
         name: createdName,
         category: primaryCat,
         categories: newProdCategories.length > 0 ? newProdCategories : [primaryCat],
@@ -739,6 +878,8 @@ export function AdminDashboard({
         promo_badge: newProdBubble.trim(),
         promo_tone: newProdTone,
       });
+      setProducts((prev) => [created, ...prev]);
+      syncSingleProductState(created);
       setNewProdName('');
       setNewProdImages([]);
       setNewProdFocalPoints([]);
@@ -753,7 +894,7 @@ export function AdminDashboard({
       await Promise.all([loadAllAdminData(), onCatalogChanged()]);
       showConfirmPopup(
         'Product Added',
-        `"${createdName || 'New product'}" has been saved and published to the storefront.`
+        `"${createdName || 'New product'}" has been saved permanently and published to the storefront.`
       );
     } catch (err) {
       showConfirmPopup(
@@ -774,31 +915,35 @@ export function AdminDashboard({
       const finalFocals = finalImages.map((_, idx) =>
         normalizeFocalPoint(edit.focal_points?.[idx] ?? DEFAULT_FOCAL_POINT)
       );
-      const res = await api.updateProduct(prod.id, {
-        name: edit.name.trim() || prod.name,
-        description: edit.description,
-        image_url: finalImages[0] || prod.image_url,
-        images: finalImages,
-        image_focal_points: finalFocals,
-        category: primaryCat,
-        categories: edit.categories.length > 0 ? edit.categories : [primaryCat],
-        subcategory: edit.subcategories.length > 0 ? edit.subcategories.join(', ') : prod.subcategory,
-        fabric_or_material:
-          edit.fabrics.length > 0 ? edit.fabrics.join(', ') : prod.fabric_or_material,
-        available_sizes: edit.sizes.length > 0 ? edit.sizes : prod.available_sizes,
-        available_colors: edit.colors.length > 0 ? edit.colors : prod.available_colors,
-        show_color: edit.show_color,
-        show_size: edit.show_size,
-        price: Number(edit.price),
-        compare_at_price: edit.compare_at_price.trim() ? Number(edit.compare_at_price) : null,
-        stock: Number(edit.stock),
-        promo_badge: edit.promo_badge.trim(),
-      });
-      syncSingleProductState(res.product);
+      const saved = await updateProductInFirestore(
+        prod.id,
+        {
+          name: edit.name.trim() || prod.name,
+          description: edit.description,
+          image_url: finalImages[0] || prod.image_url,
+          images: finalImages,
+          image_focal_points: finalFocals,
+          category: primaryCat,
+          categories: edit.categories.length > 0 ? edit.categories : [primaryCat],
+          subcategory: edit.subcategories.length > 0 ? edit.subcategories.join(', ') : prod.subcategory,
+          fabric_or_material:
+            edit.fabrics.length > 0 ? edit.fabrics.join(', ') : prod.fabric_or_material,
+          available_sizes: edit.sizes.length > 0 ? edit.sizes : prod.available_sizes,
+          available_colors: edit.colors.length > 0 ? edit.colors : prod.available_colors,
+          show_color: edit.show_color,
+          show_size: edit.show_size,
+          price: Number(edit.price),
+          compare_at_price: edit.compare_at_price.trim() ? Number(edit.compare_at_price) : null,
+          stock: Number(edit.stock),
+          promo_badge: edit.promo_badge.trim(),
+        },
+        prod
+      );
+      syncSingleProductState(saved);
       await onCatalogChanged();
       showConfirmPopup(
         'Product Changes Saved',
-        `Saved all updates for "${res.product.name}".`
+        `Saved all updates for "${saved.name}".`
       );
     } catch (err) {
       showConfirmPopup(
@@ -811,12 +956,12 @@ export function AdminDashboard({
 
   const handleToggleProductActive = async (prod: Product) => {
     try {
-      const res = await api.updateProduct(prod.id, { active: !prod.active });
-      syncSingleProductState(res.product);
+      const saved = await updateProductInFirestore(prod.id, { active: !prod.active }, prod);
+      syncSingleProductState(saved);
       await onCatalogChanged();
       showConfirmPopup(
         'Visibility Updated',
-        `"${prod.name}" is now ${res.product.active ? 'visible' : 'hidden'} on the storefront.`
+        `"${prod.name}" is now ${saved.active ? 'visible' : 'hidden'} on the storefront.`
       );
     } catch (err) {
       showConfirmPopup(
@@ -829,12 +974,16 @@ export function AdminDashboard({
 
   const handleToggleProductCustomizable = async (prod: Product) => {
     try {
-      const res = await api.updateProduct(prod.id, { is_customizable: !prod.is_customizable });
-      syncSingleProductState(res.product);
+      const saved = await updateProductInFirestore(
+        prod.id,
+        { is_customizable: !prod.is_customizable },
+        prod
+      );
+      syncSingleProductState(saved);
       await onCatalogChanged();
       showConfirmPopup(
         'Customization Updated',
-        `Customization ${res.product.is_customizable ? 'enabled' : 'disabled'} for "${prod.name}".`
+        `Customization ${saved.is_customizable ? 'enabled' : 'disabled'} for "${prod.name}".`
       );
     } catch (err) {
       showConfirmPopup(
@@ -848,8 +997,8 @@ export function AdminDashboard({
   const handleToggleProductShowColor = async (prod: Product) => {
     try {
       const nextVal = prod.show_color === false;
-      const res = await api.updateProduct(prod.id, { show_color: nextVal });
-      syncSingleProductState(res.product);
+      const saved = await updateProductInFirestore(prod.id, { show_color: nextVal }, prod);
+      syncSingleProductState(saved);
       await onCatalogChanged();
       showConfirmPopup(
         'Colour Selector Updated',
@@ -867,8 +1016,8 @@ export function AdminDashboard({
   const handleToggleProductShowSize = async (prod: Product) => {
     try {
       const nextVal = prod.show_size === false;
-      const res = await api.updateProduct(prod.id, { show_size: nextVal });
-      syncSingleProductState(res.product);
+      const saved = await updateProductInFirestore(prod.id, { show_size: nextVal }, prod);
+      syncSingleProductState(saved);
       await onCatalogChanged();
       showConfirmPopup(
         'Size Selector Updated',
@@ -885,8 +1034,8 @@ export function AdminDashboard({
 
   const handleSaveFrontpageConfig = async (nextCfg: FrontpageConfig) => {
     try {
-      const res = await api.saveFrontpageConfig(nextCfg);
-      setFrontpageConfig(res.config);
+      const savedFp = await saveFrontpageConfigToFirestore(nextCfg, customConfig?.categories);
+      setFrontpageConfig(savedFp);
       await onFrontpageConfigChanged();
       showConfirmPopup(
         'Frontpage Settings Saved',
@@ -915,7 +1064,7 @@ export function AdminDashboard({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const dataUrl = await compressImageToDataUrl(file);
+      const dataUrl = await compressImageToDataUrl(file, 720, 180_000);
       updateCategoryTab(tabId, { image_url: dataUrl });
       showToast('Tab image ready — click "Save Tab Images & Settings" to publish.');
     } catch (err) {
@@ -929,7 +1078,7 @@ export function AdminDashboard({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const dataUrl = await compressImageToDataUrl(file, 1400);
+      const dataUrl = await compressImageToDataUrl(file, 1280, 300_000);
       setFrontpageConfig((prev) => ({ ...prev, heroImageUrl: dataUrl }));
       showToast('Hero showcase image ready — click "Save Hero & Frontpage Settings" to publish.');
     } catch (err) {
@@ -953,9 +1102,9 @@ export function AdminDashboard({
             draft && draft.compare_at_price.trim() ? Number(draft.compare_at_price) : null,
         };
       });
-      const res = await api.saveFrontpageProducts(payload);
-      setProducts(res.products);
-      res.products.forEach((saved) => syncSingleProductState(saved));
+      const updatedProducts = await saveFrontpageProductsInFirestore(payload);
+      setProducts(updatedProducts);
+      updatedProducts.forEach((saved) => syncSingleProductState(saved));
       await onCatalogChanged();
       showConfirmPopup(
         'Featured Collections Saved',
@@ -1003,41 +1152,25 @@ export function AdminDashboard({
 
   const handleSaveCustomConfig = async (nextConfig: CustomizationConfig) => {
     try {
-      const cleaned: CustomizationConfig = {
-        ...nextConfig,
-        placements: nextConfig.placements.map((p) => p.trim()).filter(Boolean),
-        fabrics: nextConfig.fabrics.map((f) => f.trim()).filter(Boolean),
-        colors: nextConfig.colors
-          .map((c) => ({
-            name: c.name.trim(),
-            hex: /^#[0-9a-fA-F]{6}$/.test(c.hex.trim()) ? c.hex.trim() : '#006D77',
-          }))
-          .filter((c) => c.name.length > 0),
-        categories: (nextConfig.categories || [])
-          .filter((c) => c.label.trim().length > 0)
-          .map((c) => ({
-            slug:
-              c.slug.trim() ||
-              c.label
-                .trim()
-                .toLowerCase()
-                .replace(/[^a-z0-9-]+/g, '-')
-                .replace(/(^-|-$)/g, '') ||
-              `cat-${Date.now()}`,
-            label: c.label.trim(),
-            image_url: c.image_url?.trim() || '/src/assets/images/hero_kora_zari_1795444899389.jpg',
-          })),
-        subcategories: (nextConfig.subcategories || []).map((s) => s.trim()).filter(Boolean),
-        sizes: (nextConfig.sizes || []).map((s) => s.trim()).filter(Boolean),
-      };
-      const res = await api.saveCustomizationConfig(cleaned);
-      setCustomConfig(res.config);
-      const fpRes = await api.getFrontpageConfig();
-      setFrontpageConfig(fpRes.config);
+      let prevCategories: CategoryDefinition[] | undefined;
+      if (savedCustomConfigJson) {
+        try {
+          prevCategories = (JSON.parse(savedCustomConfigJson) as CustomizationConfig).categories;
+        } catch {
+          prevCategories = undefined;
+        }
+      }
+      const { config: savedCfg, frontpageConfig: savedFp } = await saveCustomizationConfigToFirestore(
+        nextConfig,
+        prevCategories
+      );
+      setCustomConfig(savedCfg);
+      setSavedCustomConfigJson(JSON.stringify(savedCfg));
+      setFrontpageConfig(savedFp);
       await Promise.all([onCustomizationConfigChanged(), onFrontpageConfigChanged()]);
       showConfirmPopup(
         'Options Saved',
-        'Categories, subcategories, customization options, fabrics, sizes & colours have been saved.'
+        'Categories, subcategories, customization options, fabrics, sizes & colours have been saved permanently.'
       );
     } catch (err) {
       showConfirmPopup(
@@ -1100,7 +1233,7 @@ export function AdminDashboard({
     e.preventDefault();
     try {
       const savedCity = newCity.trim();
-      await api.saveCityRate({
+      await saveCityRateInFirestore({
         city: savedCity,
         state: newState,
         delivery_fee: Number(newFee),
@@ -1109,17 +1242,9 @@ export function AdminDashboard({
       });
       setNewCity('');
       setNewState('');
-      const rateRes = await api.getCityRates();
-      setCityRates(rateRes.rates);
-      const rEdits: Record<string, { delivery_fee: string; free_above: string; eta_days: string }> = {};
-      for (const r of rateRes.rates) {
-        rEdits[r.id] = {
-          delivery_fee: String(r.delivery_fee),
-          free_above: String(r.free_above),
-          eta_days: r.eta_days,
-        };
-      }
-      setRateEdits(rEdits);
+      const rates = await fetchCityRatesFromFirestore(true);
+      setCityRates(rates);
+      populateRateEdits(rates);
       await onCityRatesChanged();
       showConfirmPopup(
         'City Rate Saved',
@@ -1138,13 +1263,14 @@ export function AdminDashboard({
     const edit = rateEdits[rate.id];
     if (!edit) return;
     try {
-      await api.updateCityRate(rate.id, {
+      await updateCityRateInFirestore(rate.id, {
         delivery_fee: Number(edit.delivery_fee),
         free_above: Number(edit.free_above),
         eta_days: edit.eta_days,
       });
-      const rateRes = await api.getCityRates();
-      setCityRates(rateRes.rates);
+      const rates = await fetchCityRatesFromFirestore(true);
+      setCityRates(rates);
+      populateRateEdits(rates);
       await onCityRatesChanged();
       showConfirmPopup(
         'City Rate Updated',
@@ -1244,17 +1370,19 @@ export function AdminDashboard({
             })}
           </nav>
 
-          <div className={`${sidebarOpen ? 'block' : 'hidden'} lg:block pt-3 border-t border-[#EDF6F9]`}>
+          <div className={`${sidebarOpen ? 'block' : 'hidden'} lg:block pt-3 border-t border-[#EDF6F9] space-y-2`}>
+            {firebaseUser?.email && (
+              <p className="text-[11px] font-mono text-[#466369] truncate px-1" title={firebaseUser.email}>
+                {firebaseUser.email}
+              </p>
+            )}
             <button
               type="button"
-              onClick={() => {
-                setAdminToken(null);
-                setAuthenticated(false);
-              }}
+              onClick={handleAdminSignOut}
               className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 min-h-[42px] rounded-xl bg-[#EDF6F9] border border-[#D2E4E8] text-xs font-semibold text-[#0F292E] hover:bg-[#FFDDD2]/55 transition-colors cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Lock Admin</span>
+              <span>Sign Out Admin</span>
             </button>
           </div>
         </aside>
@@ -2082,6 +2210,19 @@ export function AdminDashboard({
                 </div>
               </div>
 
+              {showTaxonomyManager && isCustomDirty && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#FFDDD2]/55 border border-[#E29578] text-xs text-[#0F292E]">
+                  <span className="font-medium">You have unsaved option edits.</span>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveCustomConfig(customConfig)}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#006D77] text-white font-semibold hover:bg-[#00575F] cursor-pointer"
+                  >
+                    Save Changes Now
+                  </button>
+                </div>
+              )}
+
               {showTaxonomyManager && (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-3 border-t border-[#EDF6F9]">
                   {/* Editable Categories */}
@@ -2675,7 +2816,7 @@ export function AdminDashboard({
                         type="button"
                         onClick={async () => {
                           try {
-                            await api.deleteProduct(prod.id);
+                            await deleteProductFromFirestore(prod.id);
                             setProducts((prev) => prev.filter((p) => p.id !== prod.id));
                             await onCatalogChanged();
                             showConfirmPopup(
@@ -2893,6 +3034,21 @@ export function AdminDashboard({
       {/* TAB 4: CUSTOMIZATION OPTIONS (TECHNIQUES, PLACEMENTS, COLOURS, FABRICS) */}
       {activeTab === 'customization' && customConfig && (
         <div className="space-y-6">
+          {isCustomDirty && (
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#FFDDD2]/55 border border-[#E29578] text-xs sm:text-sm text-[#0F292E]">
+              <span className="font-medium">
+                You have unsaved edits in Customization Options. Save to keep them permanently.
+              </span>
+              <button
+                type="button"
+                onClick={() => handleSaveCustomConfig(customConfig)}
+                className="px-4 py-2 rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
+              >
+                Save All Customization Options
+              </button>
+            </div>
+          )}
+
           {/* Techniques: DTG, Puff Print, Embroidery, Glitter Print, Metallic Print */}
           <section className="bg-white rounded-xl border border-[#D2E4E8] p-5 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2959,7 +3115,7 @@ export function AdminDashboard({
                       onClick={() => {
                         const next = [...customConfig.techniques];
                         next[idx] = { ...tech, active: !tech.active };
-                        setCustomConfig({ ...customConfig, techniques: next });
+                        handleSaveCustomConfig({ ...customConfig, techniques: next });
                       }}
                       className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
                         tech.active ? 'bg-[#006D77] text-white' : 'bg-white text-[#466369] border border-[#D2E4E8]'
@@ -2971,7 +3127,7 @@ export function AdminDashboard({
                       type="button"
                       onClick={() => {
                         const next = customConfig.techniques.filter((_, i) => i !== idx);
-                        setCustomConfig({ ...customConfig, techniques: next });
+                        handleSaveCustomConfig({ ...customConfig, techniques: next });
                       }}
                       aria-label={`Remove ${tech.name}`}
                       className="p-1.5 text-[#466369] hover:text-red-700 cursor-pointer"
@@ -3132,7 +3288,21 @@ export function AdminDashboard({
             </section>
 
             <section className="bg-white rounded-xl border border-[#D2E4E8] p-5 sm:p-6 space-y-4">
-              <h2 className="text-base font-semibold text-[#0F292E]">Editable Fabric Presets</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold text-[#0F292E]">Editable Fabric Presets</h2>
+                  <p className="text-xs text-[#466369]">
+                    Rename, add, or remove fabric &amp; material choices.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleSaveCustomConfig(customConfig)}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#006D77] text-white text-xs font-semibold hover:bg-[#00575F] cursor-pointer"
+                >
+                  Save Fabrics
+                </button>
+              </div>
               <div className="space-y-2">
                 {customConfig.fabrics.map((fab, idx) => (
                   <div key={idx} className="flex items-center gap-2">
@@ -3205,7 +3375,7 @@ export function AdminDashboard({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {customConfig.colors.map((c, idx) => {
-                const safeHex = /^#[0-9a-fA-F]{6}$/.test(c.hex) ? c.hex : '#006D77';
+                const safeHex = normalizeHexColor(c.hex);
                 return (
                   <div
                     key={idx}
@@ -3274,12 +3444,12 @@ export function AdminDashboard({
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#EDF6F9]">
               <label
                 className="relative w-9 h-9 rounded-lg border border-[#D2E4E8] cursor-pointer overflow-hidden shrink-0"
-                style={{ backgroundColor: /^#[0-9a-fA-F]{6}$/.test(newColorHex) ? newColorHex : '#006D77' }}
+                style={{ backgroundColor: normalizeHexColor(newColorHex) }}
                 title="Pick new colour"
               >
                 <input
                   type="color"
-                  value={/^#[0-9a-fA-F]{6}$/.test(newColorHex) ? newColorHex : '#006D77'}
+                  value={normalizeHexColor(newColorHex)}
                   onChange={(e) => setNewColorHex(e.target.value)}
                   aria-label="New colour picker"
                   className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
@@ -3463,7 +3633,7 @@ export function AdminDashboard({
                           type="button"
                           onClick={async () => {
                             try {
-                              await api.deleteCityRate(rate.id);
+                              await deleteCityRateFromFirestore(rate.id);
                               setCityRates((prev) => prev.filter((r) => r.id !== rate.id));
                               await onCityRatesChanged();
                               showConfirmPopup(

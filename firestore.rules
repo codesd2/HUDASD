@@ -1,0 +1,354 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'itssanjaydutta@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation Blueprints
+    function isValidCustomizationSettings(data) {
+      return data.keys().hasAll([
+        'techniques', 'placements', 'colors', 'fabrics', 'categories', 'subcategories', 'sizes', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'techniques', 'placements', 'colors', 'fabrics', 'categories', 'subcategories', 'sizes', 'updatedAt'
+      ])
+      && data.techniques is list && data.techniques.size() <= 30
+      && (data.techniques.size() == 0 || (data.techniques[0] is map && data.techniques[0].name is string && data.techniques[0].name.size() <= 60))
+      && data.placements is list && data.placements.size() <= 80
+      && (data.placements.size() == 0 || (data.placements[0] is string && data.placements[0].size() <= 100))
+      && data.colors is list && data.colors.size() <= 80
+      && (data.colors.size() == 0 || (data.colors[0] is map && data.colors[0].name is string && data.colors[0].name.size() <= 60 && data.colors[0].hex is string && data.colors[0].hex.size() <= 16))
+      && data.fabrics is list && data.fabrics.size() <= 80
+      && (data.fabrics.size() == 0 || (data.fabrics[0] is string && data.fabrics[0].size() <= 100))
+      && data.categories is list && data.categories.size() >= 1 && data.categories.size() <= 30
+      && data.categories[0] is map && data.categories[0].slug is string && data.categories[0].slug.size() <= 64 && data.categories[0].label is string && data.categories[0].label.size() <= 60
+      && data.subcategories is list && data.subcategories.size() <= 100
+      && (data.subcategories.size() == 0 || (data.subcategories[0] is string && data.subcategories[0].size() <= 80))
+      && data.sizes is list && data.sizes.size() <= 80
+      && (data.sizes.size() == 0 || (data.sizes[0] is string && data.sizes[0].size() <= 60))
+      && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidFrontpageSettings(data) {
+      return data.keys().hasAll([
+        'heroImageUrl', 'heroEyebrow', 'heroTitle', 'heroSubtitle', 'heroBadgeText',
+        'sectionTitle', 'sectionSubtitle', 'allTabMode', 'categoryTabs', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'heroImageUrl', 'heroEyebrow', 'heroTitle', 'heroSubtitle', 'heroBadgeText',
+        'sectionTitle', 'sectionSubtitle', 'allTabMode', 'categoryTabs', 'updatedAt'
+      ])
+      && data.heroImageUrl is string && data.heroImageUrl.size() >= 1 && data.heroImageUrl.size() <= 450000
+      && data.heroEyebrow is string && data.heroEyebrow.size() <= 120
+      && data.heroTitle is string && data.heroTitle.size() >= 1 && data.heroTitle.size() <= 160
+      && data.heroSubtitle is string && data.heroSubtitle.size() <= 400
+      && data.heroBadgeText is string && data.heroBadgeText.size() <= 140
+      && data.sectionTitle is string && data.sectionTitle.size() >= 1 && data.sectionTitle.size() <= 80
+      && data.sectionSubtitle is string && data.sectionSubtitle.size() <= 200
+      && data.allTabMode in ['featured_first', 'featured_only']
+      && data.categoryTabs is list && data.categoryTabs.size() >= 1 && data.categoryTabs.size() <= 30
+      && data.categoryTabs[0] is map && data.categoryTabs[0].id is string && data.categoryTabs[0].label is string && data.categoryTabs[0].image_url is string
+      && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+        'id', 'name', 'slug', 'category', 'categories', 'subcategory', 'description',
+        'price', 'compare_at_price', 'stock', 'image_url', 'images', 'image_focal_point',
+        'image_focal_points', 'is_customizable', 'customization_type', 'available_sizes',
+        'available_colors', 'show_color', 'show_size', 'fabric_or_material',
+        'is_featured', 'featured_order', 'promo_badge', 'promo_tone', 'active',
+        'created_at', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'id', 'name', 'slug', 'category', 'categories', 'subcategory', 'description',
+        'price', 'compare_at_price', 'stock', 'image_url', 'images', 'image_focal_point',
+        'image_focal_points', 'is_customizable', 'customization_type', 'available_sizes',
+        'available_colors', 'show_color', 'show_size', 'fabric_or_material',
+        'is_featured', 'featured_order', 'promo_badge', 'promo_tone', 'active',
+        'created_at', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+      && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 180
+      && data.category is string && data.category.size() >= 1 && data.category.size() <= 64
+      && data.categories is list && data.categories.size() >= 1 && data.categories.size() <= 20
+      && data.categories[0] is string && data.categories[0].size() <= 64
+      && data.subcategory is string && data.subcategory.size() <= 160
+      && data.description is string && data.description.size() <= 800
+      && data.price is number && data.price > 0 && data.price <= 10000000
+      && (data.compare_at_price == null || (data.compare_at_price is number && data.compare_at_price >= 0 && data.compare_at_price <= 10000000))
+      && data.stock is number && data.stock >= 0 && data.stock <= 1000000
+      && data.image_url is string && data.image_url.size() >= 1 && data.image_url.size() <= 450000
+      && data.images is list && data.images.size() >= 1 && data.images.size() <= 8
+      && data.images[0] is string && data.images[0].size() <= 450000
+      && data.image_focal_point is map && data.image_focal_point.x is number && data.image_focal_point.y is number
+      && data.image_focal_points is list && data.image_focal_points.size() >= 1 && data.image_focal_points.size() <= 8
+      && data.image_focal_points[0] is map
+      && data.is_customizable is bool
+      && data.customization_type in ['none', 'print', 'embroidery']
+      && data.available_sizes is list && data.available_sizes.size() <= 40
+      && (data.available_sizes.size() == 0 || (data.available_sizes[0] is string && data.available_sizes[0].size() <= 60))
+      && data.available_colors is list && data.available_colors.size() <= 60
+      && (data.available_colors.size() == 0 || (data.available_colors[0] is string && data.available_colors[0].size() <= 60))
+      && data.show_color is bool
+      && data.show_size is bool
+      && data.fabric_or_material is string && data.fabric_or_material.size() <= 200
+      && data.is_featured is bool
+      && data.featured_order is number && data.featured_order >= 0 && data.featured_order <= 100000
+      && data.promo_badge is string && data.promo_badge.size() <= 32
+      && data.promo_tone in ['coral', 'teal', 'peach']
+      && data.active is bool
+      && data.created_at is string && data.created_at.size() <= 40
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidCityRate(data) {
+      return data.keys().hasAll([
+        'id', 'city', 'state', 'delivery_fee', 'free_above', 'eta_days', 'active', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'id', 'city', 'state', 'delivery_fee', 'free_above', 'eta_days', 'active', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
+      && data.state is string && data.state.size() >= 1 && data.state.size() <= 80
+      && data.delivery_fee is number && data.delivery_fee >= 0 && data.delivery_fee <= 100000
+      && data.free_above is number && data.free_above >= 0 && data.free_above <= 10000000
+      && data.eta_days is string && data.eta_days.size() >= 1 && data.eta_days.size() <= 40
+      && data.active is bool
+      && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+        'id', 'customer_name', 'customer_phone', 'shipping_address', 'city',
+        'items', 'subtotal', 'delivery_fee', 'total_amount', 'payment_method',
+        'advance_paid', 'cod_balance', 'upi_ref', 'status', 'status_history',
+        'created_at', 'updated_at', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'id', 'user_id', 'customer_name', 'customer_phone', 'shipping_address', 'city',
+        'items', 'subtotal', 'delivery_fee', 'total_amount', 'payment_method',
+        'advance_paid', 'cod_balance', 'upi_ref', 'status', 'status_history',
+        'created_at', 'updated_at', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.customer_name is string && data.customer_name.size() >= 1 && data.customer_name.size() <= 100
+      && data.customer_phone is string && data.customer_phone.size() >= 5 && data.customer_phone.size() <= 32
+      && data.shipping_address is map
+      && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
+      && data.items is list && data.items.size() >= 1 && data.items.size() <= 50
+      && data.items[0] is map
+      && data.subtotal is number && data.subtotal >= 0
+      && data.delivery_fee is number && data.delivery_fee >= 0
+      && data.total_amount is number && data.total_amount >= 0
+      && data.payment_method in ['upi_full', 'advance_cod']
+      && data.advance_paid is number && data.advance_paid >= 0
+      && data.cod_balance is number && data.cod_balance >= 0
+      && data.upi_ref is string && data.upi_ref.size() <= 64
+      && data.status in ['Order Placed', 'Crafting & Quality Check', 'Packed & Dispatched', 'Out for Delivery', 'Delivered', 'Cancelled']
+      && data.status_history is list && data.status_history.size() >= 1 && data.status_history.size() <= 40
+      && data.status_history[0] is map
+      && data.created_at is string && data.created_at.size() <= 40
+      && data.updated_at is string && data.updated_at.size() <= 40
+      && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidWhatsappLog(data) {
+      return data.keys().hasAll([
+        'id', 'order_id', 'recipient_phone', 'subject', 'body_preview',
+        'status_trigger', 'delivery_state', 'created_at', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'id', 'order_id', 'recipient_phone', 'subject', 'body_preview',
+        'status_trigger', 'delivery_state', 'created_at', 'createdAt'
+      ])
+      && isValidId(data.id)
+      && data.order_id is string && data.order_id.size() >= 1 && data.order_id.size() <= 64
+      && data.recipient_phone is string && data.recipient_phone.size() <= 32
+      && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 160
+      && data.body_preview is string && data.body_preview.size() >= 1 && data.body_preview.size() <= 600
+      && data.status_trigger is string && data.status_trigger.size() >= 1 && data.status_trigger.size() <= 60
+      && data.delivery_state is string && data.delivery_state.size() >= 1 && data.delivery_state.size() <= 40
+      && data.created_at is string && data.created_at.size() <= 40
+      && data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidAdminDoc(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt'])
+      && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt'])
+      && isValidId(data.uid)
+      && data.email is string && data.email.size() <= 160
+      && data.role == 'admin'
+      && data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    // Storefront Connection Health Check
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Global Customization Options (Public non-PII get, Admin-only write)
+    match /customization_settings/{docId} {
+      allow get: if isValidId(docId) && docId == 'global';
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(docId)
+        && docId == 'global'
+        && isValidCustomizationSettings(incoming())
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(docId)
+        && docId == 'global'
+        && isValidCustomizationSettings(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'techniques', 'placements', 'colors', 'fabrics', 'categories', 'subcategories', 'sizes', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // Frontpage Settings & Category Tabs (Public non-PII get, Admin-only write)
+    match /frontpage_settings/{docId} {
+      allow get: if isValidId(docId) && docId == 'frontpage';
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(docId)
+        && docId == 'frontpage'
+        && isValidFrontpageSettings(incoming())
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(docId)
+        && docId == 'frontpage'
+        && isValidFrontpageSettings(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'heroImageUrl', 'heroEyebrow', 'heroTitle', 'heroSubtitle', 'heroBadgeText',
+          'sectionTitle', 'sectionSubtitle', 'allTabMode', 'categoryTabs', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // Storefront Catalog Products (Active products public, all operations Admin-only)
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (existing().active == true || isAdmin());
+      allow list: if resource.data.active == true || isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().id == productId
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'slug', 'category', 'categories', 'subcategory', 'description',
+          'price', 'compare_at_price', 'stock', 'image_url', 'images', 'image_focal_point',
+          'image_focal_points', 'is_customizable', 'customization_type', 'available_sizes',
+          'available_colors', 'show_color', 'show_size', 'fabric_or_material',
+          'is_featured', 'featured_order', 'promo_badge', 'promo_tone', 'active', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(productId) && isAdmin();
+    }
+
+    // City Delivery Rates (Active rates public, Admin-only write)
+    match /city_rates/{rateId} {
+      allow get: if isValidId(rateId) && (existing().active == true || isAdmin());
+      allow list: if resource.data.active == true || isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(rateId)
+        && isValidCityRate(incoming())
+        && incoming().id == rateId
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(rateId)
+        && isValidCityRate(incoming())
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'city', 'state', 'delivery_fee', 'free_above', 'eta_days', 'active', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(rateId) && isAdmin();
+    }
+
+    // Orders Archive (Strict PII: Admin-only read/write)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().id == orderId
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'status_history', 'updated_at', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // WhatsApp Status Logs Archive (Strict PII: Admin-only read/create)
+    match /whatsapp_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidWhatsappLog(incoming())
+        && incoming().id == logId
+        && isAdmin();
+      allow update, delete: if false;
+    }
+
+    // Admin Allowlist
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidAdminDoc(incoming())
+        && incoming().uid == uid
+        && isAdmin();
+      allow update, delete: if false;
+    }
+  }
+}
